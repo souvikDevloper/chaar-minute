@@ -52,8 +52,8 @@ export default function Home() {
           </div>
           <div className="card">
             <h2 style={{ fontSize: 28 }}>Winter makes it worse</h2>
-            <p className="muted" style={{ lineHeight: 1.55 }}>Coronary deaths before reaching hospital peak in winter. Cold mornings, wedding-season dance floors, and pilgrimages like Sabarimala, where 44 of 45 deaths in the 2025–26 season were cardiac.</p>
-            <div className="small dim">Heart 1999;82:e1 (Scotland); Kerala High Court, Sabarimala 2025–26</div>
+            <p className="muted" style={{ lineHeight: 1.55 }}>Across 23 studies in Asia, Europe and North America, cold days raise the short-term risk of cardiac arrest outside hospital by about 19%. Deaths <i>before</i> reaching hospital peak in winter. Add wedding-season dance floors and pilgrimages like Sabarimala, where 44 of 45 deaths in the 2025–26 season were cardiac.</p>
+            <div className="small dim">BMC Cardiovasc Disord 2026 meta-analysis (PMC13251177); Heart 1999 (PMC1729204); Kerala High Court, Sabarimala 2025–26</div>
           </div>
         </div>
 

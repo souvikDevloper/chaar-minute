@@ -1,5 +1,136 @@
-# Chaar Minute (चार मिनट)
+# Chaar Minute · चार मिनट
 
-Winter is when hearts stop most, and when help arrives slowest. Chaar Minute closes the four minutes in between.
+**Winter is when hearts stop most, and when help arrives slowest. Chaar Minute closes the four minutes in between.**
 
-Built for WeMakeDevs × AWS Winter Hacks (17–20 Dec 2026). Work in progress.
+One tap finds the CPR-trained neighbour who can *walk* to a cardiac arrest first, ranked by real walking time. A live Hindi voice coach keeps the bystander's hands moving until that neighbour arrives.
+
+**Live:** https://d25i0i5c2snk7t.cloudfront.net  ·  **Judge mode (no login):** https://d25i0i5c2snk7t.cloudfront.net/judge  ·  **Demo video:** _link added at submission_
+
+> ### Judge it in 90 seconds
+> 1. Open **/judge** and press **Start the emergency**. It is a real incident on the live AWS stack. Only the six volunteers are simulated, and they are labelled as such.
+> 2. Allow the microphone. The coach speaks first, in Hindi. Say "वो साँस नहीं ले रहे" (they're not breathing), or tap **नहीं / नहीं** (No / No).
+> 3. Watch the right side. Step Functions offers the two nearest by walking time. One ignores, one declines, the next wave accepts, and you see the volunteer walk the real road route on the map.
+> 4. Tap **Start compressions** and feel the beat. On a phone lying on a pillow, the accelerometer counts your pushes.
+> 5. Press **Ambulance here**. Nova 2 Lite writes a bilingual handover note from the logged facts only.
+
+---
+
+## Idea and impact
+
+**Who it's for:** anyone in an Indian city who sees someone collapse, plus the CPR-trained people already living around them: nurses, medical students, NSS and NCC cadets, gym trainers and first-aid-certified staff.
+
+**Why they'd use it this season:**
+
+| Fact | Source |
+|---|---|
+| Cold days raise the short-term risk of cardiac arrest outside hospital by about **19%** (RR 1.19, 23 studies across Asia, Europe and North America). | Maimaitiniyazi et al., *BMC Cardiovasc Disord* 2026 meta-analysis ([PMC13251177](https://pmc.ncbi.nlm.nih.gov/articles/PMC13251177/)) |
+| In a Scottish cohort of about 10,900 patients, deaths **before reaching hospital** were higher in winter, while deaths in hospital were not. That pre-hospital gap is exactly what this app works on. | *Heart* 1999 ([PMC1729204](https://pmc.ncbi.nlm.nih.gov/articles/PMC1729204/)) |
+| Winter brings crowded moments: wedding-season dance floors and pilgrimages. In the 2025–26 Sabarimala season, **44 of 45 deaths were cardiac**. | Kerala High Court, Sabarimala 2025–26; ThePrint, Vidisha, Feb 2025 |
+| Phone instructions alone are not enough. In Telangana's 108 dispatcher-assisted CPR study, **only 117 of 599 callers (20%) did CPR**, even with a dispatcher guiding them. | *Indian J Community Med* 2020 ([PMC7467192](https://pmc.ncbi.nlm.nih.gov/articles/PMC7467192/)) |
+
+So Chaar Minute does two things at once. A **voice that doesn't stop** gets compressions started in the first minutes, and a **trained neighbour on foot** takes over before an ambulance could. It never replaces 108: the **Call 108** button is on every screen.
+
+**Winter-specific features:** a 6 AM winter-morning reminder (EventBridge Scheduler, Dec–Feb, Asia/Kolkata) asks volunteers to go on duty during their morning walk, the time when arrests peak.
+
+## Built on AWS
+
+Region ap-south-1 (Mumbai). The only exception is Nova 2 Sonic in ap-northeast-1, its nearest region. Everything is defined in [`infra/template.yaml`](infra/template.yaml) (SAM).
+
+```mermaid
+flowchart LR
+  P[Bystander phone<br/>React PWA] -->|SOS| CF[CloudFront]
+  CF -->|/api| API[API Gateway HTTP API<br/>Cognito JWT + Lambda authorizer]
+  API --> L[Lambda Node 22 arm64]
+  L --> DDB[(DynamoDB<br/>single table, geohash GSI)]
+  L --> SFN[Step Functions<br/>offer waves via task tokens]
+  SFN --> LOC[Amazon Location<br/>walking route matrix]
+  SFN -->|Web Push| V[Volunteer phones]
+  V -->|I'm going| API
+  L --> AVP[Verified Permissions<br/>Cedar: who may see location]
+  L --> IOT[IoT Core MQTT/WSS<br/>live map, CPR rate]
+  P <-->|/voice WebSocket| ALB[ALB → ECS Fargate] <--> SONIC[Bedrock Nova 2 Sonic<br/>Hindi speech-to-speech + tools]
+  SFN --> LITE[Bedrock Nova 2 Lite + Guardrails<br/>handover note]
+  V -->|certificate photo| S3[S3] --> TX[Textract]
+```
+
+| Service | What it does here | Code |
+|---|---|---|
+| **Step Functions** | The dispatch engine. It ranks volunteers, then offers waves of two with `waitForTaskToken`: a 20 s timeout moves to the next wave, and a whole wave declining fails fast. If nobody is near, it widens to 4 km. After that it waits for arrival (re-dispatching if overdue), waits for close, and writes the handover. | [`infra/dispatch.asl.json`](infra/dispatch.asl.json), [`dispatch.ts`](backend/src/handlers/dispatch.ts) |
+| **Amazon Location** | `CalculateRouteMatrix` (pedestrian) ranks by walking time, with a guard for missing footpaths. `ReverseGeocode` names the place. Map tiles come through an API key. | [`geo.ts`](backend/src/lib/geo.ts), [`aws.ts`](backend/src/lib/aws.ts) |
+| **Bedrock · Nova 2 Sonic** | A live Hindi/English voice coach over a bidirectional stream. It has two tools: `record_patient_status` writes to DynamoDB and IoT, and `get_help_status` reads the live ETA, so it never invents a helper's name or a time. | [`voice/server.mjs`](voice/server.mjs) |
+| **Bedrock · Nova 2 Lite + Guardrails** | Writes the bilingual handover note from logged facts. Guardrails deny diagnosis and drug advice, and any number not present in the facts discards the note. | [`dispatch.ts`](backend/src/handlers/dispatch.ts) |
+| **Verified Permissions (Cedar)** | A volunteer's live location exists only after they accept, and the patient's location is visible only to accepted responders while the incident is open. Every decision is logged and shown in the console. | [`template.yaml`](infra/template.yaml) (policies), [`cedar.ts`](backend/src/lib/cedar.ts) |
+| **IoT Core** | MQTT over WebSocket, with presigned URLs scoped by an STS session policy to one incident's topics: events, live position and CPR rate. | [`iot.ts`](backend/src/lib/iot.ts), [`live.ts`](web/src/lib/live.ts) |
+| **ECS Fargate + ALB** | Hosts the long-lived voice WebSocket. The ALB only accepts CloudFront's prefix list plus a secret origin header. The image is built in **CodeBuild** and stored in **ECR**. | [`template.yaml`](infra/template.yaml), [`build.yaml`](infra/build.yaml) |
+| **Cognito** | Volunteer accounts. An optional-auth Lambda authorizer lets anonymous bystanders and signed-in volunteers share routes. | [`small.ts`](backend/src/handlers/small.ts) |
+| **Textract** | Reads a CPR certificate photo (name, course, validity) and auto-verifies when it matches. | [`small.ts`](backend/src/handlers/small.ts) |
+| **EventBridge Scheduler** | The 6 AM winter-morning reminder, per volunteer. | [`api.ts`](backend/src/handlers/api.ts) |
+| **DynamoDB** | A single table with on-duty volunteers indexed by geohash cell, plus offers, events and TTLs. | [`db.ts`](backend/src/lib/db.ts) |
+| **CloudFront, S3, Lambda, API Gateway, SSM, CloudWatch, X-Ray** | Hosting, compute, secrets, metrics (`SecondsToFirstCompression`, `SecondsToFirstAccept`), a dashboard and alarms. | [`template.yaml`](infra/template.yaml) |
+
+## Execution
+
+- **The end-to-end test runs against the live stack** ([`scripts/e2e.mjs`](scripts/e2e.mjs)): SOS → ranked → wave 1 (a decline, then a 20 s timeout) → wave 2 accept, plus a backup → arrival → close → handover. Every stage is asserted.
+- **Unit tests:** walking-time ranking, offer waves, capability tokens and certificate matching ([`backend/test`](backend/test)). The compression detector is tested on synthetic chest motion at 80–140/min, plus a pause and a still phone ([`cpr.test.ts`](web/src/lib/cpr.test.ts)).
+- **CI:** type-check, tests and builds for the backend, web and voice code, plus `cfn-lint` on the templates ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+- **Measured so far:**
+
+| Evidence | Result |
+|---|---|
+| Voice coach, first audio after connecting (Fargate in Mumbai → Sonic in Tokyo) | **1.6 s** |
+| Ranking six volunteers by walking route | **207–352 ms** |
+| Full judge-mode incident, SOS to handover | **about 1.5 min** |
+| E1 roadside drill (real people, real streets) | _Sat 19 Dec_ |
+| E2 sensor rate accuracy against a metronome | _pending_ |
+| E3 first-time-user test (5 people, one aged 55+, SUS) | _pending_ |
+| E5 scale test (1,000 volunteers, 100 incidents) | _pending_ |
+
+**Safety rules in the code:**
+- Coaching follows IRC compression-only life support.
+- The phone never claims "no CPR" when it simply had no sensor.
+- Demo incidents never dial 108.
+- Simulated volunteers are always labelled.
+
+## Demo video
+
+_Link at submission._ It shows the roadside drill, judge mode, the AWS console (the Step Functions graph and an X-Ray trace) and every number in the table above.
+
+## Design and usability
+
+- **Built for panic.** The SOS screen is one button, with no login and no form. After that there is one action per screen in huge Hindi text with an English subtitle, and **Call 108** always one tap away.
+- **The coach speaks first.** A frozen bystander hears instructions before they have to think of a question. They can interrupt it (barge-in), and it answers "when will help come?" from live data.
+- **The beat:** 110/min (the middle of the 100–120 band) as a sound, a vibration and a pulsing circle. With the phone under the hands, the accelerometer shows the live rate and says "faster" or "slower".
+- **Works without data:** recorded Polly coaching clips are cached by the service worker, so the steps still play if the network drops.
+- **Privacy:** nobody sees a volunteer's location until they accept, and only while the incident is open (a Cedar policy).
+
+---
+
+## Run and deploy
+
+Requirements: an AWS account with Bedrock access to Nova 2 Sonic and Nova 2 Lite, the SAM CLI, Node 22 and Python 3 with boto3.
+
+```bash
+node backend/setup-secrets.mjs                       # token secret + VAPID keys in SSM
+aws cloudformation deploy --region ap-south-1 --stack-name chaar-minute-build \
+  --template-file infra/build.yaml --capabilities CAPABILITY_IAM
+IMAGE=$(bash scripts/build-voice.sh)                 # builds the voice image in CodeBuild
+bash scripts/deploy.sh "$IMAGE"                      # SAM stack
+python scripts/make-clips.py web/public/audio        # offline coaching clips (Polly)
+bash scripts/deploy-web.sh                           # web app → S3 + CloudFront
+node scripts/e2e.mjs                                 # end-to-end check
+```
+
+## AI tools used
+
+- **Claude Code** (Anthropic) helped write and debug the code, infrastructure and tests.
+- **In the product:** Amazon Nova 2 Sonic (voice coach), Amazon Nova 2 Lite (handover note), Amazon Polly (offline clips) and Amazon Textract (certificates).
+
+## Credits and licences
+
+- Fonts: [Inter](https://rsms.me/inter/), [Noto Sans Devanagari](https://fonts.google.com/noto/specimen/Noto+Sans+Devanagari) and [JetBrains Mono](https://www.jetbrains.com/lp/mono/), all under the SIL Open Font License 1.1, via Fontsource.
+- Maps: Amazon Location Service. Attribution is shown on every map.
+- Libraries: React, React Router, MapLibre GL JS (BSD-3), MQTT.js, qrcode, ws and the AWS SDK for JavaScript.
+- Icons were drawn for this project. Emoji are system glyphs.
+- Coaching content: Indian Resuscitation Council, *Compression-Only Life Support* guideline (2017, [PMC5702999](https://pmc.ncbi.nlm.nih.gov/articles/PMC5702999/)). Chaar Minute is not a medical device and does not replace 108.
+
+Code: [MIT](LICENSE).

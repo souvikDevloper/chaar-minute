@@ -264,7 +264,7 @@ async function incidentEvent(e: Event, p: Record<string, string>) {
     case "cpr_started": {
       if (!inc.firstCompressionAt) {
         const at = now();
-        await patchIncident(inc.incidentId, { firstCompressionAt: at });
+        await patchIncident(inc.incidentId, { firstCompressionAt: at, firstCompressionBy: isResponder ? "trained volunteer" : "bystander (coached by the app)" });
         const secs = (Date.parse(at) - Date.parse(inc.createdAt)) / 1000;
         if (!inc.demo) metric("SecondsToFirstCompression", secs);
         await addEvent(inc.incidentId, "cpr_started", { by, secondsFromSos: Math.round(secs) });
@@ -488,7 +488,21 @@ async function respond(e: Event, p: Record<string, string>) {
 export async function acceptOffer(inc: Incident, taskToken: string, me: Pick<Volunteer, "volunteerId" | "name">) {
   const offer = await getOffer(inc.incidentId, me.volunteerId);
   const etaS = offer?.etaS ?? 0;
-  const won = await taskSuccess(taskToken, { volunteerId: me.volunteerId, name: me.name, etaS });
+  // Two people can tap "I'm going" in the same instant, and Step Functions may
+  // accept both SendTaskSuccess calls. An atomic claim per wave picks exactly
+  // one primary; everyone else becomes backup.
+  const claimed = await ddb
+    .send(new UpdateCommand({
+      TableName: TABLE,
+      Key: { PK: `INC#${inc.incidentId}`, SK: "META" },
+      UpdateExpression: "SET #c = :v",
+      ConditionExpression: "attribute_not_exists(#c)",
+      ExpressionAttributeNames: { "#c": `claim_w${offer?.wave ?? 0}` },
+      ExpressionAttributeValues: { ":v": me.volunteerId },
+    }))
+    .then(() => true)
+    .catch((err) => { if (err?.name === "ConditionalCheckFailedException") return false; throw err; });
+  const won = claimed && (await taskSuccess(taskToken, { volunteerId: me.volunteerId, name: me.name, etaS }));
   if (won) {
     await setOfferStatus(inc.incidentId, me.volunteerId, "accepted").catch(() => undefined);
     return { ok: true, role: "primary", location: inc.location, place: inc.place };

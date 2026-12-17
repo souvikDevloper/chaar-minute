@@ -169,6 +169,7 @@ export function handoverFacts(inc: Incident) {
   return {
     "SOS pressed": t(inc.createdAt),
     "First compression": t(inc.firstCompressionAt),
+    "First compressions given by": inc.firstCompressionBy ?? (inc.firstCompressionAt ? "bystander (coached by the app)" : "not recorded"),
     "Seconds from SOS to first compression": inc.firstCompressionAt ? Math.round((Date.parse(inc.firstCompressionAt) - Date.parse(inc.createdAt)) / 1000) : "not recorded",
     "First trained responder on scene": t(firstArrival),
     "Responders": inc.responders.map((r) => `${r.name} (${r.role})`).join(", ") || "none",
@@ -193,7 +194,7 @@ async function handover(inc: Incident) {
     const r = await bedrock.send(
       new ConverseCommand({
         modelId: process.env.NOVA_MODEL ?? "global.amazon.nova-2-lite-v1:0",
-        system: [{ text: "You write a handover note that a bystander shows to an ambulance crew in India. Use ONLY the facts given. Never invent, round or change a number. If a fact says 'not measured', say it was not measured; never turn it into 'no CPR'. Never diagnose or suggest drugs. In the Hindi, write numbers and times with digits 0-9 (not Devanagari digits) and use 'बेहोश' for unresponsive. 60 words maximum in English, then the same note in simple Hindi (Devanagari). Plain sentences, no headings, no markdown." }],
+        system: [{ text: "You write a handover note that a bystander shows to an ambulance crew in India. Use ONLY the facts given. Never invent, round or change a number. If a fact says 'not measured', say it was not measured; never turn it into 'no CPR'. Never say who did something unless a fact says so. Never diagnose or suggest drugs. In the Hindi, write numbers and times with digits 0-9 (not Devanagari digits) and use 'बेहोश' for unresponsive and 'मरीज़' for patient. 60 words maximum in English, then the same note in simple Hindi (Devanagari). Plain sentences, no headings, no markdown." }],
         messages: [{ role: "user", content: [{ text: `Facts:\n${JSON.stringify(facts, null, 1)}` }] }],
         inferenceConfig: { maxTokens: 400, temperature: 0.2 },
         guardrailConfig: process.env.GUARDRAIL_ID ? { guardrailIdentifier: process.env.GUARDRAIL_ID, guardrailVersion: process.env.GUARDRAIL_VERSION ?? "DRAFT" } : undefined,

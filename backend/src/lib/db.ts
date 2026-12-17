@@ -61,6 +61,7 @@ export interface Incident {
   patient?: { conscious?: boolean; breathing?: boolean; note?: string };
   responders: { volunteerId: string; name: string; acceptedAt: string; etaS: number; arrivedAt?: string; role: "primary" | "backup" }[];
   firstCompressionAt?: string;
+  firstCompressionBy?: string;
   closedAt?: string;
   arrivalToken?: string;
   closeToken?: string;
