@@ -1,40 +1,54 @@
-// The bystander's screen after SOS: who is coming and when, the live Hindi
-// voice coach, the IRC compression-only steps, compression mode, and the
-// handover note for the ambulance crew. One action per screen, huge text.
+// The bystander's screen after SOS. One job per screen, huge text, the coach
+// always audible, help always visible:
+//   header  — SOS clock, who is coming and when (ETA ring), step tracker
+//   body    — the one thing to do now (check → compressions → handover)
+//   dock    — the live voice coach with captions (falls back to recorded clips)
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type IncidentView, type NewIncident, type Point, type CprStats } from "../lib/api";
 import { connectLive, type Live } from "../lib/live";
 import { VoiceCoach } from "../lib/voice";
 import { playClip } from "../lib/rhythm";
-import { t, fmtEta, type Lang } from "../lib/i18n";
+import { holdWakeLock } from "../lib/wakelock";
+import { t, type Lang } from "../lib/i18n";
 import { MapView, type Mk } from "./MapView";
 import { Rhythm } from "./Rhythm";
+import { Phone, Mic, MicOff, Walk, Check } from "./Icons";
 
 type Step = "check" | "cpr" | "done";
+type VoiceState = "off" | "connecting" | "live" | "ended" | "error" | "denied";
 
 export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; lang: Lang; setLang: (l: Lang) => void; onToast: (s: string) => void }) {
   const [view, setView] = useState<IncidentView>();
   const [step, setStep] = useState<Step>("check");
   const [conscious, setConscious] = useState<boolean>();
   const [breathing, setBreathing] = useState<boolean>();
+  const [called, setCalled] = useState(false);
   const [pos, setPos] = useState<{ name: string; at: Point; etaS?: number }>();
   const [trail, setTrail] = useState<Point[]>([]);
-  const [voice, setVoice] = useState<"off" | "connecting" | "live" | "ended" | "error">("off");
+  const [voice, setVoice] = useState<VoiceState>("off");
   const [coachLine, setCoachLine] = useState("");
   const [userLine, setUserLine] = useState("");
   const [speaking, setSpeaking] = useState(false);
-  const [level, setLevel] = useState(0);
+  const [muted, setMuted] = useState(false);
   const [now, setNow] = useState(Date.now());
   const live = useRef<Live | undefined>(undefined);
   const coach = useRef<VoiceCoach | undefined>(undefined);
+  const stepRef = useRef<Step>("check");
+  const retries = useRef(0);
+  const reconnecting = useRef<number | undefined>(undefined);
+  const stopped = useRef(false);
   const lastCpr = useRef(0);
+  stepRef.current = step;
+  const demo = !!view?.demo || !!inc.volunteers;
 
   const refresh = () => api<IncidentView>(`/incidents/${inc.incidentId}`, { token: inc.token }).then(setView).catch(() => undefined);
 
   useEffect(() => {
+    stopped.current = false;
     refresh();
     const iv = window.setInterval(refresh, 4000);
     const clock = window.setInterval(() => setNow(Date.now()), 1000);
+    const release = holdWakeLock();
     live.current = connectLive(inc.incidentId, inc.token, {
       event: () => refresh(),
       pos: (p) => {
@@ -43,29 +57,58 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
         setTrail((tr) => [...tr.slice(-400), at]);
       },
     });
-    startVoice();
-    return () => { clearInterval(iv); clearInterval(clock); live.current?.close(); coach.current?.stop(); };
+    startVoice(false);
+    return () => { stopped.current = true; clearTimeout(reconnecting.current); clearInterval(iv); clearInterval(clock); release(); live.current?.close(); coach.current?.stop(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inc.incidentId]);
 
-  async function startVoice() {
-    coach.current?.stop();
+  async function startVoice(resume: boolean) {
+    const old = coach.current;
+    coach.current = undefined;
+    old?.stop();
     const c = new VoiceCoach({
-      state: (s) => setVoice(s),
-      transcript: (role, text) => (role === "ASSISTANT" ? setCoachLine((l) => (l.length > 220 ? text : `${l} ${text}`.trim())) : (setUserLine(text), setCoachLine(""))),
-      tool: (name, input) => {
-        if (name === "record_patient_status") {
-          setConscious(!!input.conscious);
-          setBreathing(!!input.breathing);
+      state: (s) => {
+        if (coach.current !== c) return; // an old session closing
+        setVoice(s);
+        if (s === "live") retries.current = 0;
+        // Sonic sessions are time-limited and phones drop data: reconnect quietly.
+        if ((s === "ended" || s === "error") && !stopped.current && stepRef.current !== "done" && retries.current < 6 && !reconnecting.current) {
+          retries.current++;
+          reconnecting.current = window.setTimeout(() => { reconnecting.current = undefined; if (!stopped.current) startVoice(true); }, 1200 * retries.current);
         }
       },
+      transcript: (role, text) => {
+        if (role === "ASSISTANT") setCoachLine((l) => (l.length > 160 ? text : `${l} ${text}`.trim()));
+        else { setUserLine(text); setCoachLine(""); }
+      },
+      tool: (name, input) => {
+        if (name === "record_patient_status") { setConscious(!!input.conscious); setBreathing(!!input.breathing); }
+      },
       speaking: setSpeaking,
-      level: setLevel,
-      blocked: () => playClip(step === "check" ? "check" : "push", lang),
+      blocked: () => playClip(stepRef.current === "check" ? "check" : "push", lang),
     });
     coach.current = c;
-    try { await c.start(inc.incidentId, inc.voiceToken, lang); } catch { setVoice("error"); }
+    c.setMuted(muted);
+    try {
+      await c.start(inc.incidentId, inc.voiceToken, lang, resume);
+    } catch (e) {
+      const denied = (e as DOMException)?.name === "NotAllowedError" || (e as DOMException)?.name === "NotFoundError";
+      setVoice(denied ? "denied" : "error");
+    }
   }
+
+  // No live coach (mic denied, no data)? Recorded steps play instead.
+  const clipsMode = voice === "denied" || (voice === "error" && retries.current >= 6);
+  useEffect(() => {
+    if (!clipsMode) return;
+    if (step === "check") { playClip("safe", lang); const t1 = window.setTimeout(() => playClip("check", lang), 4500); return () => clearTimeout(t1); }
+    if (step === "cpr") {
+      playClip("hands", lang);
+      const t1 = window.setTimeout(() => playClip("push", lang), 5000);
+      const iv = window.setInterval(() => playClip("keepgoing", lang), 40000);
+      return () => { clearTimeout(t1); clearInterval(iv); };
+    }
+  }, [clipsMode, step, lang]);
 
   function answer(q: "c" | "b", v: boolean) {
     const c = q === "c" ? v : conscious;
@@ -76,14 +119,21 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
 
   async function finish(stats: CprStats) {
     setStep("done");
+    stopped.current = true;
     await api(`/incidents/${inc.incidentId}/close`, { token: inc.token, body: { outcome: "handed_to_ambulance", cprStats: stats } }).catch(() => undefined);
     coach.current?.stop();
     refresh();
   }
 
+  function call108() {
+    setCalled(true);
+    if (demo) onToast(lang === "hi" ? "डेमो: यहाँ 108 डायल होता" : "Demo: this would dial 108");
+  }
+
   const r = view?.responders?.[0];
-  const elapsed = r ? (now - Date.parse(r.acceptedAt)) / 1000 : 0;
-  const eta = pos?.etaS ?? (r ? Math.max(0, r.etaS - elapsed) : undefined);
+  const elapsedAcc = r ? (now - Date.parse(r.acceptedAt)) / 1000 : 0;
+  const eta = pos?.etaS ?? (r ? Math.max(0, r.etaS - elapsedAcc) : undefined);
+  const etaFrac = r && eta !== undefined && r.etaS ? Math.min(1, Math.max(0, 1 - eta / r.etaS)) : 0;
   const offered = (view?.events ?? []).filter((e) => e.type === "offered").reduce((n, e) => n + ((e.to as unknown[])?.length ?? 0), 0);
   const center = view?.location ?? inc.location ?? { lat: 22.555, lng: 88.348 };
   const markers: Mk[] = useMemo(() => {
@@ -92,112 +142,140 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
     return m;
   }, [center, pos]);
   const needCpr = conscious === false || breathing === false;
-  const demo = !!view?.demo || !!inc.volunteers;
+  const helperName = r?.name.replace(" (sim)", "");
+  const sosSecs = view ? (now - Date.parse(view.createdAt)) / 1000 : 0;
+  const stepIdx = step === "check" ? (needCpr ? 1 : 0) : step === "cpr" ? 2 : 3;
 
   return (
     <div className="emg">
-      <div className="emg-top">
-        <div className="row" style={{ justifyContent: "space-between" }}>
-          <span className="pill red"><span className="livedot" /> SOS · <span className="mono">{view ? clock((now - Date.parse(view.createdAt)) / 1000) : "0:00"}</span></span>
+      <header className="emg-head">
+        <div className="row between" style={{ marginBottom: 10 }}>
+          <span className="pill red"><span className="livedot" /> SOS <span className="mono">{clock(sosSecs)}</span></span>
           <div className="row" style={{ gap: 6 }}>
             {demo && <span className="pill amber">DEMO</span>}
-            <button className="pill" onClick={() => setLang(lang === "hi" ? "en" : "hi")}>{lang === "hi" ? "EN" : "हिं"}</button>
+            <button className="pill" onClick={() => setLang(lang === "hi" ? "en" : "hi")} aria-label="Switch language">{lang === "hi" ? "EN" : "हिं"}</button>
           </div>
         </div>
-        <div className="status glass">
+
+        <div className={`resp glass ${r ? "ring-green" : ""}`}>
           {view?.status === "no_volunteers" ? (
             <div className="grow" lang={lang}><b>{t("noVol", lang)}</b></div>
           ) : r ? (
             <>
-              <div className="avatar">{r.name[0]}</div>
-              <div className="grow">
-                <div style={{ fontWeight: 700 }}>{r.name.replace(" (sim)", "")} {r.arrivedAt ? t("arrivedBanner", lang) : t("coming", lang)}</div>
-                <div className="small muted">{r.role === "primary" ? "CPR-trained volunteer" : "Backup"}{view!.responders.length > 1 ? ` · +${view!.responders.length - 1} backup` : ""}</div>
+              <div className="av">
+                {helperName?.[0]}
+                <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="none" stroke="rgba(62,230,154,.18)" strokeWidth="3" /><circle cx="32" cy="32" r="30" fill="none" stroke="#3ee69a" strokeWidth="3" strokeLinecap="round" strokeDasharray={`${(r.arrivedAt ? 1 : etaFrac) * 188.5} 999`} /></svg>
               </div>
-              {!r.arrivedAt && eta !== undefined && <div className="eta mono">{fmtEta(eta, lang)}</div>}
-              {r.arrivedAt && <span className="pill green">✓</span>}
+              <div className="grow">
+                <div style={{ fontWeight: 800, fontSize: 17 }} lang={lang}>{helperName} {r.arrivedAt ? t("arrivedBanner", lang) : t("coming", lang)}</div>
+                <div className="small muted">CPR-trained neighbour · <Walk size={13} /> {lang === "hi" ? "पैदल" : "on foot"}{view!.responders.length > 1 ? ` · +${view!.responders.length - 1} backup` : ""}</div>
+              </div>
+              {r.arrivedAt ? <span className="pill green"><Check size={14} /> {lang === "hi" ? "यहाँ" : "Here"}</span> : eta !== undefined && <div className="eta mono">{clock(eta)}<small>ETA</small></div>}
             </>
           ) : (
             <>
-              <span className="livedot" style={{ color: "var(--red)" }} />
+              <div className="scan"><i /></div>
               <div className="grow">
-                <div style={{ fontWeight: 700 }} lang={lang}>{t("searching", lang)}</div>
-                <div className="small muted">{inc.place ?? view?.place ?? ""}{offered ? ` · ${offered} alerted` : ""}</div>
+                <div style={{ fontWeight: 800, fontSize: 16 }} lang={lang}>{t("searching", lang)}</div>
+                <div className="small muted">{offered ? `${offered} ${lang === "hi" ? "को सूचना भेजी" : "alerted"} · ` : ""}{inc.place ?? view?.place ?? ""}</div>
               </div>
             </>
           )}
         </div>
-      </div>
+
+        <div className="steps" style={{ marginTop: 12 }} aria-label="progress">
+          {[0, 1, 2].map((i) => <span key={i} className={i < stepIdx ? "done" : i === stepIdx ? "on" : ""} />)}
+        </div>
+      </header>
 
       <div className="emg-body">
-        <div className="minimap"><MapView center={center} markers={markers} trail={trail} fit zoom={15.5} interactive={false} /></div>
-
-        <a className="call108" href={demo ? undefined : "tel:108"} onClick={demo ? () => onToast("Demo: this would dial 108") : undefined}>
-          📞 {t("call108", lang)} <span style={{ fontSize: 14, fontWeight: 600, opacity: 0.7 }}>· {t("speaker", lang)}</span>
-        </a>
-
-        <div className="card" style={{ padding: 16 }}>
-          <div className="row" style={{ marginBottom: 8 }}>
-            <Wave level={level} speaking={speaking} on={voice === "live"} />
-            <span className="small" style={{ fontWeight: 700, color: voice === "live" ? "var(--green)" : "var(--muted)" }}>
-              {voice === "live" ? t("coachLive", lang) : voice === "connecting" ? "…" : "Voice coach off"}
-            </span>
-            <span className="grow" />
-            {(voice === "ended" || voice === "error" || voice === "off") && <button className="pill" onClick={startVoice}>{t("coachOff", lang)}</button>}
-          </div>
-          <div className="caption" lang={lang}>
-            {userLine && <span className="small dim">“{userLine}”<br /></span>}
-            {coachLine || (voice === "live" ? "…" : "")}
-          </div>
-        </div>
-
         {step === "check" && (
-          <div className="col" style={{ gap: 14 }}>
-            <div>
-              <div className="step" lang={lang}>{t("step0", lang)}</div>
-              {lang === "hi" && <div className="step-en">{t("step0", "en")}</div>}
+          <div className="card step-card">
+            <div className="tiny muted">{lang === "hi" ? "चरण 1 · जाँचें" : "Step 1 · Check"}</div>
+            <div className="step-title" lang={lang}>{t("step0", lang)}</div>
+            {lang === "hi" && <div className="step-en">{t("step0", "en")}</div>}
+            <div className="q" lang={lang}>{t("step1q1", lang)}</div>
+            <div className="yn">
+              <button className={`yes ${conscious === true ? "sel" : ""}`} onClick={() => answer("c", true)}>{t("yes", lang)}</button>
+              <button className={`no ${conscious === false ? "sel" : ""}`} onClick={() => answer("c", false)}>{t("no", lang)}</button>
             </div>
-            <div className="col" style={{ gap: 8 }}>
-              <div style={{ fontWeight: 700, fontSize: 18 }} lang={lang}>{t("step1q1", lang)}</div>
-              <div className="yn">
-                <button className={conscious === true ? "sel" : ""} onClick={() => answer("c", true)}>{t("yes", lang)}</button>
-                <button className={conscious === false ? "sel" : ""} onClick={() => answer("c", false)}>{t("no", lang)}</button>
-              </div>
-              <div style={{ fontWeight: 700, fontSize: 18 }} lang={lang}>{t("step1q2", lang)}</div>
-              <div className="yn">
-                <button className={breathing === true ? "sel" : ""} onClick={() => answer("b", true)}>{t("yes", lang)}</button>
-                <button className={breathing === false ? "sel" : ""} onClick={() => answer("b", false)}>{t("no", lang)}</button>
-              </div>
+            <div className="q" lang={lang}>{t("step1q2", lang)}</div>
+            <div className="yn">
+              <button className={`yes ${breathing === true ? "sel" : ""}`} onClick={() => answer("b", true)}>{t("yes", lang)}</button>
+              <button className={`no ${breathing === false ? "sel" : ""}`} onClick={() => answer("b", false)}>{t("no", lang)}</button>
             </div>
-            {needCpr && (
-              <div className="col" style={{ gap: 10 }}>
-                <div className="step" style={{ fontSize: 22 }} lang={lang}>{t("hands", lang)}</div>
-                <button className="btn primary big block" onClick={() => setStep("cpr")}>{t("startCpr", lang)} →</button>
+            {conscious && breathing && (
+              <div className="small soft" style={{ marginTop: 14, lineHeight: 1.5 }} lang={lang}>
+                {lang === "hi" ? "साँस पर नज़र रखिए। साँस रुके तो तुरंत दबाना शुरू करें।" : "Keep watching their breathing. If it stops, start compressions at once."}
               </div>
             )}
-            {conscious && breathing && <div className="card small" lang={lang}>{lang === "hi" ? "साँस पर नज़र रखिए। साँस रुके तो तुरंत दबाना शुरू करें।" : "Keep watching their breathing. If it stops, start compressions at once."} <button className="btn block" style={{ marginTop: 10 }} onClick={() => setStep("cpr")}>{t("startCpr", lang)}</button></div>}
-            {conscious === undefined && <button className="btn ghost small" onClick={() => setStep("cpr")} lang={lang}>{lang === "hi" ? "सीधे दबाना शुरू करें" : "Skip to compressions"}</button>}
           </div>
         )}
+
+        {step === "check" && (
+          <a className="call108" href={demo ? undefined : "tel:108"} onClick={call108} role="button">
+            <Phone size={22} /> {t("call108", lang)} <small>· {t("speaker", lang)}</small>
+          </a>
+        )}
+
+        {step === "check" && (needCpr || (conscious && breathing)) && (
+          <div className="card step-card ring-red">
+            <div className="tiny" style={{ color: "var(--red2)" }}>{lang === "hi" ? "चरण 2 · छाती दबाएँ" : "Step 2 · Compressions"}</div>
+            <div className="step-title" style={{ fontSize: 22 }} lang={lang}>{t("hands", lang)}</div>
+            <button className="btn primary xl block" style={{ marginTop: 14 }} onClick={() => setStep("cpr")}>{t("startCpr", lang)}</button>
+            {!called && !demo && <div className="small muted" style={{ marginTop: 10 }} lang={lang}>{lang === "hi" ? "किसी और से 108 पर कॉल करवाइए।" : "Ask someone else to call 108."}</div>}
+          </div>
+        )}
+        {step === "check" && conscious === undefined && (
+          <button className="btn ghost sm" style={{ alignSelf: "center" }} onClick={() => setStep("cpr")} lang={lang}>{lang === "hi" ? "सीधे दबाना शुरू करें →" : "Skip to compressions →"}</button>
+        )}
+
+        <div className="minimap"><MapView center={center} markers={markers} trail={trail} fit zoom={15.5} interactive={false} /></div>
 
         {step === "done" && (
           <div className="col">
-            <div className="tiny" style={{ color: "var(--red2)" }} lang={lang}>{t("handover", lang)}</div>
-            <div className="card handover" lang="hi">{view?.handover ?? (lang === "hi" ? "हैंडओवर नोट बन रहा है…" : "Writing the handover note…")}</div>
+            <div className="card ring-green" style={{ padding: 20 }}>
+              <div className="tiny" style={{ color: "var(--green)" }} lang={lang}>{t("handover", lang)}</div>
+              {view?.handover
+                ? <div className="handover" style={{ marginTop: 10 }}>{view.handover}</div>
+                : <div className="col" style={{ marginTop: 12, gap: 8 }}><div className="skeleton" style={{ height: 14 }} /><div className="skeleton" style={{ height: 14, width: "85%" }} /><div className="skeleton" style={{ height: 14, width: "70%" }} /><div className="small dim">{lang === "hi" ? "हैंडओवर नोट बन रहा है…" : "Writing the handover note…"}</div></div>}
+            </div>
             {view?.cprStats && (
               <div className="kpis" style={{ maxWidth: "none" }}>
                 <div className="kpi"><b>{view.cprStats.compressions || "—"}</b><span>pushes</span></div>
-                <div className="kpi"><b>{view.cprStats.medianRate || "—"}</b><span>median /min</span></div>
+                <div className="kpi"><b>{view.cprStats.medianRate || "—"}</b><span>median/min</span></div>
                 <div className="kpi"><b>{clock(view.cprStats.durationS)}</b><span>CPR time</span></div>
               </div>
             )}
+            <div className="small dim center" lang={lang}>{lang === "hi" ? "आपने किसी की जान बचाने की कोशिश की। धन्यवाद।" : "You tried to save a life. Thank you."}</div>
           </div>
         )}
       </div>
+
+      {step !== "done" && (
+        <div className="dock">
+          <div className="dock-in glass">
+            <button className={`orb ${voice === "live" && !muted ? "" : "off"} ${speaking ? "talk" : ""}`} aria-label={muted ? "Unmute" : "Mute"} onClick={() => {
+              if (voice === "denied" || voice === "error" || voice === "ended" || voice === "off") { retries.current = 0; startVoice(false); return; }
+              const m = !muted; setMuted(m); coach.current?.setMuted(m);
+            }}>
+              {voice === "live" && !muted ? <Mic /> : <MicOff />}
+            </button>
+            <div className="grow">
+              <div className="who" style={{ color: voice === "live" ? "var(--green)" : "var(--muted)" }}>
+                {voice === "live" ? (speaking ? (lang === "hi" ? "कोच बोल रहा है" : "Coach speaking") : muted ? "Muted" : t("coachLive", lang)) : voice === "connecting" ? "Connecting…" : clipsMode ? (lang === "hi" ? "रिकॉर्ड किए निर्देश" : "Recorded coaching") : (lang === "hi" ? "कोच जोड़ने के लिए टैप करें" : "Tap to connect the coach")}
+              </div>
+              <div className="cap" lang={lang}>{coachLine || (userLine ? `“${userLine}”` : voice === "live" ? "…" : t("step0", lang))}</div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {step === "cpr" && (
         <Rhythm
           lang={lang}
+          helper={r ? { name: helperName!, etaS: eta, arrived: !!r.arrivedAt } : undefined}
+          caption={coachLine}
           onFirst={() => api(`/incidents/${inc.incidentId}/events`, { token: inc.token, body: { type: "cpr_started" } }).catch(() => undefined)}
           onTick={(rate) => {
             if (rate && Date.now() - lastCpr.current > 2000) {
@@ -209,18 +287,6 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
           onEnd={finish}
         />
       )}
-    </div>
-  );
-}
-
-function Wave({ level, speaking, on }: { level: number; speaking: boolean; on: boolean }) {
-  const bars = [0.5, 0.9, 0.6, 1, 0.7];
-  const amp = speaking ? 1 : Math.min(1, level * 4);
-  return (
-    <div className="row" style={{ gap: 3, height: 22, alignItems: "center" }}>
-      {bars.map((b, i) => (
-        <span key={i} style={{ width: 4, borderRadius: 4, height: `${on ? 6 + b * amp * 16 : 6}px`, background: speaking ? "var(--green)" : on ? "#c4c9d6" : "var(--dim)", transition: "height .12s", animation: speaking ? `pulse ${0.4 + i * 0.08}s infinite` : undefined }} />
-      ))}
     </div>
   );
 }

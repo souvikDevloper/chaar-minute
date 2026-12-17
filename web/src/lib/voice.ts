@@ -8,6 +8,7 @@ export interface VoiceHandlers {
   level?: (v: number) => void;
   latency?: (ms: number) => void;
   blocked?: () => void;
+  announce?: (text: string) => void;
 }
 
 export class VoiceCoach {
@@ -23,7 +24,7 @@ export class VoiceCoach {
   private h: VoiceHandlers;
   constructor(h: VoiceHandlers) { this.h = h; }
 
-  async start(incidentId: string, token: string, lang: "hi" | "en") {
+  async start(incidentId: string, token: string, lang: "hi" | "en", resume = false) {
     this.h.state?.("connecting");
     this.ctx = new AudioContext({ latencyHint: "interactive" });
     await this.ctx.resume();
@@ -33,7 +34,7 @@ export class VoiceCoach {
     this.node = new AudioWorkletNode(this.ctx, "mic-16k");
     src.connect(this.node);
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    this.ws = new WebSocket(`${proto}://${location.host}/voice?incident=${incidentId}&token=${encodeURIComponent(token)}&lang=${lang}`);
+    this.ws = new WebSocket(`${proto}://${location.host}/voice?incident=${incidentId}&token=${encodeURIComponent(token)}&lang=${lang}${resume ? "&resume=1" : ""}`);
     this.ws.binaryType = "arraybuffer";
     this.node.port.onmessage = (e) => {
       this.h.level?.(e.data.level);
@@ -48,6 +49,7 @@ export class VoiceCoach {
       else if (m.type === "tool") this.h.tool?.(m.name, m.input, m.result);
       else if (m.type === "latency") this.h.latency?.(m.firstAudioMs);
       else if (m.type === "blocked") this.h.blocked?.();
+      else if (m.type === "announce") this.h.announce?.(m.text);
       else if (m.type === "error") this.h.state?.("error");
     };
     this.ws.onclose = () => this.h.state?.("ended");

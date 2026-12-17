@@ -71,7 +71,7 @@ flowchart LR
 ## Execution
 
 - **The end-to-end test runs against the live stack** ([`scripts/e2e.mjs`](scripts/e2e.mjs)): SOS → ranked → wave 1 (a decline, then a 20 s timeout) → wave 2 accept, plus a backup → arrival → close → handover. Every stage is asserted.
-- **Unit tests:** walking-time ranking, offer waves, capability tokens and certificate matching ([`backend/test`](backend/test)). The compression detector is tested on synthetic chest motion at 80–140/min, plus a pause and a still phone ([`cpr.test.ts`](web/src/lib/cpr.test.ts)).
+- **Unit tests:** walking-time ranking, offer waves, capability tokens, certificate matching, and the handover safety net that rejects any number not in the logged facts ([`backend/test`](backend/test)). The compression detector is tested on synthetic chest motion at 80–140/min, plus a pause and a still phone ([`cpr.test.ts`](web/src/lib/cpr.test.ts)).
 - **CI:** type-check, tests and builds for the backend, web and voice code, plus `cfn-lint` on the templates ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 - **Measured so far:**
 
@@ -79,7 +79,8 @@ flowchart LR
 |---|---|
 | Voice coach, first audio after connecting (Fargate in Mumbai → Sonic in Tokyo) | **1.6 s** |
 | Ranking six volunteers by walking route | **207–352 ms** |
-| Full judge-mode incident, SOS to handover | **about 1.5 min** |
+| Full judge-mode incident, SOS to handover (e2e, 17 Dec) | **78 s** |
+| Coach announces "help is on the way" and "help has arrived" without being asked | **verified through CloudFront** |
 | E1 roadside drill (real people, real streets) | _Sat 19 Dec_ |
 | E2 sensor rate accuracy against a metronome | _pending_ |
 | E3 first-time-user test (5 people, one aged 55+, SUS) | _pending_ |
@@ -88,6 +89,7 @@ flowchart LR
 **Safety rules in the code:**
 - Coaching follows IRC compression-only life support.
 - The phone never claims "no CPR" when it simply had no sensor.
+- The screen stays on for the whole emergency (Wake Lock). If the microphone is refused or the coach drops, recorded Hindi/English steps play instead and the coach reconnects without repeating itself.
 - Demo incidents never dial 108.
 - Simulated volunteers are always labelled.
 
@@ -127,7 +129,8 @@ node scripts/e2e.mjs                                 # end-to-end check
 
 ## Credits and licences
 
-- Fonts: [Inter](https://rsms.me/inter/), [Noto Sans Devanagari](https://fonts.google.com/noto/specimen/Noto+Sans+Devanagari) and [JetBrains Mono](https://www.jetbrains.com/lp/mono/), all under the SIL Open Font License 1.1, via Fontsource.
+- Fonts: [Inter](https://rsms.me/inter/), [Instrument Serif](https://fonts.google.com/specimen/Instrument+Serif), [Tiro Devanagari Hindi](https://fonts.google.com/specimen/Tiro+Devanagari+Hindi), [Noto Sans Devanagari](https://fonts.google.com/noto/specimen/Noto+Sans+Devanagari) and [JetBrains Mono](https://www.jetbrains.com/lp/mono/), all under the SIL Open Font License 1.1, via Fontsource.
+- Icons: drawn by hand for this project (inline SVG), no icon library.
 - Maps: Amazon Location Service. Attribution is shown on every map.
 - Libraries: React, React Router, MapLibre GL JS (BSD-3), MQTT.js, qrcode, ws and the AWS SDK for JavaScript.
 - Icons were drawn for this project. Emoji are system glyphs.

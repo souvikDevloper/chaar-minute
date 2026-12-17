@@ -5,8 +5,10 @@ import { CompressionDetector, cue, BAND, type CprStats } from "../lib/cpr";
 import { Metronome, motionPermission } from "../lib/rhythm";
 import { t, fmtClock, type Lang } from "../lib/i18n";
 
-export function Rhythm({ lang, onFirst, onTick, onSwap, onEnd, endLabel, practice }: {
+export function Rhythm({ lang, onFirst, onTick, onSwap, onEnd, endLabel, practice, helper, caption }: {
   lang: Lang;
+  helper?: { name: string; etaS?: number; arrived: boolean };
+  caption?: string;
   onFirst?: () => void;
   onTick?: (rate: number, stats: CprStats) => void;
   onSwap?: (stats: CprStats) => void;
@@ -77,27 +79,35 @@ export function Rhythm({ lang, onFirst, onTick, onSwap, onEnd, endLabel, practic
 
   return (
     <div className="rhythm">
-      <div className="col center" style={{ width: "100%", maxWidth: 420, gap: 6 }}>
-        <div className="row" style={{ justifyContent: "space-between" }}>
-          <span className="pill red"><span className="livedot" /> {practice ? "PRACTICE" : "CPR"} · <span className="mono">{fmtClock(secs)}</span></span>
-          <span className="pill">{sensor === "on" ? "📳 sensor on" : sensor === "off" ? "🎵 beat only" : "…"}</span>
+      <div className="rhythm-top">
+        <div className="row between">
+          <span className="pill red"><span className="livedot" /> {practice ? (lang === "hi" ? "अभ्यास" : "PRACTICE") : "CPR"} · <span className="mono">{fmtClock(secs)}</span></span>
+          <span className="pill">{sensor === "on" ? (lang === "hi" ? "सेंसर चालू" : "Sensor on") : sensor === "off" ? (lang === "hi" ? "सिर्फ़ धुन" : "Beat only") : "…"}</span>
         </div>
-        <div className="small muted" lang={lang}>{t("hands", lang)}</div>
+        {helper && (
+          <div className={`helper-chip glass ${helper.arrived ? "ring-green" : ""}`}>
+            <span style={{ width: 28, height: 28, borderRadius: "50%", background: "var(--green)", color: "#03140b", display: "grid", placeItems: "center", fontWeight: 800 }}>{helper.name[0]}</span>
+            <span lang={lang}>{helper.name} {helper.arrived ? (lang === "hi" ? "पहुँच गए · हाथ बदलें" : "is here · swap when ready") : (lang === "hi" ? "आ रहे हैं" : "is coming")}</span>
+            {!helper.arrived && helper.etaS !== undefined && <span className="eta">{fmtClock(helper.etaS)}</span>}
+          </div>
+        )}
+        {caption ? <div className="small soft center" lang={lang} style={{ minHeight: 20, lineHeight: 1.4 }}>{caption}</div> : <div className="small muted center" lang={lang}>{t("hands", lang)}</div>}
       </div>
 
       <div className={`beat ${hit || (sensor !== "on" && beat % 2 === 0) ? "hit" : ""}`}>
         <svg viewBox="0 0 100 100">
-          <circle cx="50" cy="50" r={R} fill="none" stroke="#232835" strokeWidth="3" />
-          <circle cx="50" cy="50" r={R} fill="none" stroke="#ff3b3b" strokeWidth="3" strokeLinecap="round" strokeDasharray={`${prog} 999`} />
+          <circle cx="50" cy="50" r={R} fill="none" stroke="rgba(255,255,255,.08)" strokeWidth="2.5" />
+          <circle cx="50" cy="50" r={R} fill="none" stroke="#ff5a3c" strokeWidth="2.5" strokeLinecap="round" strokeDasharray={`${prog} 999`} />
         </svg>
         <div className="core" />
+        <div className="shock" />
         <div className="num">
           <b className="mono">{sensor === "on" ? rate || "—" : 110}</b>
           <span>{t("perMin", lang)}</span>
         </div>
       </div>
 
-      <div className="col" style={{ alignItems: "center", width: "100%", gap: 14 }}>
+      <div className="col" style={{ alignItems: "center", width: "100%", gap: 12 }}>
         <div className={`cue ${c}`} lang={lang}>{cueText}</div>
         {sensor === "on" && (
           <div className="meter">
@@ -106,14 +116,14 @@ export function Rhythm({ lang, onFirst, onTick, onSwap, onEnd, endLabel, practic
           </div>
         )}
         <div className="kpis">
-          <div className="kpi"><b>{sensor === "on" ? count : Math.floor(beat)}</b><span>pushes</span></div>
-          <div className="kpi"><b>{fmtClock(secs)}</b><span>time</span></div>
-          <div className="kpi"><b>{det.current.switches}</b><span>swaps</span></div>
+          <div className="kpi"><b>{sensor === "on" ? count : "—"}</b><span>{lang === "hi" ? "दबाव" : "pushes"}</span></div>
+          <div className="kpi"><b>{sensor === "on" ? (det.current.stats().inBandPct || "—") : "—"}{sensor === "on" && det.current.stats().inBandPct ? "%" : ""}</b><span>{lang === "hi" ? "सही गति" : "in band"}</span></div>
+          <div className="kpi"><b>{det.current.switches}</b><span>{lang === "hi" ? "बदलाव" : "swaps"}</span></div>
         </div>
         {sensor === "on" && <div className="small dim center" lang={lang}>{t("phoneTip", lang)}</div>}
-        <div className="row" style={{ width: "100%", maxWidth: 420 }}>
-          {onSwap && <button className="btn grow" onClick={() => { det.current.switches++; onSwap(det.current.stats()); }}>{t("swap", lang)}</button>}
-          <button className="btn grow" onClick={() => onEnd(finalStats())}>{endLabel ?? t("end", lang)}</button>
+        <div className="row" style={{ width: "100%", maxWidth: 440 }}>
+          {onSwap && <button className="btn lg grow" onClick={() => { det.current.switches++; onSwap(det.current.stats()); }}>{t("swap", lang)}</button>}
+          <button className="btn lg grow" onClick={() => onEnd(finalStats())}>{endLabel ?? t("end", lang)}</button>
         </div>
       </div>
     </div>

@@ -91,6 +91,8 @@ export function Room({ incidentId, token, bots }: { incidentId: string; token?: 
     for (const e of events) {
       if (e.type === "offered") for (const x of (e.to as { name: string }[]) ?? []) s[x.name] ??= "offered";
       if (e.type === "declined") s[String(e.name)] = "declined";
+      // no answer in 20 s, or someone else took it: back to grey
+      if (e.type === "wave_timeout" || e.type === "accepted") for (const k of Object.keys(s)) if (s[k] === "offered" && k !== e.name) s[k] = e.type === "wave_timeout" ? "declined" : "";
       if (e.type === "accepted" || e.type === "backup_accepted") s[String(e.name)] = "going";
     }
     return s;
@@ -145,7 +147,7 @@ export function Room({ incidentId, token, bots }: { incidentId: string; token?: 
                   <span className="d" />
                   <div>
                     <div>{d.text}</div>
-                    {(e.type === "patient" || svc[e.type]) && <div className="small dim">{e.type === "patient" ? (e.by === "voice coach" ? "Heard by Nova 2 Sonic → tool call → DynamoDB" : "Bystander tapped → DynamoDB → IoT Core") : svc[e.type]}</div>}
+                    {(e.type === "patient" || svc[e.type]) && <div className="svc">{e.type === "patient" ? (e.by === "voice coach" ? "Heard by Nova 2 Sonic → tool call → DynamoDB" : "Bystander tapped → DynamoDB → IoT Core") : svc[e.type]}</div>}
                   </div>
                 </div>
               );

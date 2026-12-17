@@ -2,7 +2,8 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { api, session, type NewIncident } from "../lib/api";
 import { t, type Lang } from "../lib/i18n";
-import { Toast, useToast } from "../components/Nav";
+import { Toast, useToast, Brand } from "../components/Nav";
+import { Phone } from "../components/Icons";
 
 // The map, live stream and voice code load in the background, so the SOS button paints instantly on a slow phone.
 const Emergency = lazy(() => import("../components/Emergency").then((m) => ({ default: m.Emergency })));
@@ -35,26 +36,32 @@ export default function Sos() {
     }
   }
 
-  if (inc) return <Suspense fallback={<div className="sos-wrap muted">…</div>}><Emergency inc={inc} lang={lang} setLang={setLang} onToast={setToast} /><Toast msg={toast} /></Suspense>;
+  if (inc) return <Suspense fallback={<div className="sos-screen muted">…</div>}><Emergency inc={inc} lang={lang} setLang={setLang} onToast={setToast} /><Toast msg={toast} /></Suspense>;
 
   return (
-    <div className="sos-wrap">
-      <div className="glow" style={{ inset: "auto", top: "10%", left: "50%", transform: "translateX(-50%)" }} />
-      <div className="row" style={{ position: "absolute", top: 16, right: 16 }}>
+    <div className="sos-screen">
+      <div className="row between" style={{ width: "100%", maxWidth: 440 }}>
+        <Brand />
         <button className="pill" onClick={() => setLang(lang === "hi" ? "en" : "hi")}>{lang === "hi" ? "English" : "हिंदी"}</button>
       </div>
-      <div className="center col" style={{ gap: 6 }}>
-        <div className="tiny" style={{ color: "var(--red2)" }}>Chaar Minute · चार मिनट</div>
-        <div className="muted" lang={lang}>{t("sosSub", lang)}</div>
+      <div className="col center" style={{ gap: 26, alignItems: "center", width: "100%" }}>
+        <div className="col" style={{ gap: 6, alignItems: "center" }}>
+          <div className="step-title" style={{ fontSize: 26 }} lang={lang}>{t("sosSub", lang)}</div>
+          <div className="muted small" lang={lang}>{lang === "hi" ? "बटन दबाइए। हम पास के प्रशिक्षित पड़ोसी बुलाएँगे और आवाज़ से बताएँगे क्या करना है।" : "Tap once. We alert trained neighbours and talk you through it."}</div>
+        </div>
+        <button className="sos-btn" onClick={go} disabled={busy} aria-label="SOS">
+          <span>
+            <span className="big" lang={lang}>{busy ? "…" : t("sos", lang)}</span>
+            <span className="sub">{busy ? t("locating", lang) : "SOS"}</span>
+          </span>
+        </button>
+        {err && <div className="card center ring-red" style={{ maxWidth: 400 }}>{err}</div>}
       </div>
-      <button className="sos" onClick={go} disabled={busy} aria-label="SOS">
-        <span className="big" lang={lang}>{busy ? "…" : t("sos", lang)}</span>
-        <span className="sub">{busy ? t("locating", lang) : "SOS"}</span>
-      </button>
-      {err && <div className="card center" style={{ maxWidth: 380, borderColor: "rgba(255,59,59,.5)" }}>{err}</div>}
-      <a className="call108" style={{ width: "min(90vw, 380px)" }} href="tel:108">📞 {t("call108", lang)}</a>
-      <div className="small dim center" style={{ maxWidth: 340 }} lang={lang}>
-        {lang === "hi" ? "यह बटन पास के CPR-प्रशिक्षित स्वयंसेवकों को बुलाता है और आवाज़ से CPR सिखाता है। 108 की जगह नहीं लेता।" : "This alerts CPR-trained volunteers nearby and coaches you by voice. It does not replace 108."}
+      <div className="col" style={{ width: "100%", maxWidth: 440, gap: 10 }}>
+        <a className="call108" href="tel:108"><Phone size={22} /> {t("call108", lang)}</a>
+        <div className="small dim center" lang={lang}>
+          {lang === "hi" ? "चार मिनट 108 की जगह नहीं लेता। दोनों एक साथ करें।" : "Chaar Minute does not replace 108. Do both."}
+        </div>
       </div>
       <Toast msg={toast} />
     </div>

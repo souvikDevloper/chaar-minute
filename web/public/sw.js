@@ -1,6 +1,6 @@
 // Service worker: emergency push alerts for volunteers, and offline copies of
 // the SOS screen and recorded coaching lines (so the coach works without data).
-const CACHE = "cm-v1";
+const CACHE = "cm-v2";
 const CORE = ["/sos", "/manifest.webmanifest", "/icons/icon-192.png",
   ...["hi", "en"].flatMap((l) => ["safe", "check", "call108", "hands", "push", "faster", "slower", "keepgoing", "swap"].map((c) => `/audio/${l}/${c}.mp3`))];
 
@@ -25,12 +25,15 @@ self.addEventListener("fetch", (e) => {
 self.addEventListener("push", (e) => {
   let d = {};
   try { d = e.data.json(); } catch { d = { title: "Chaar Minute", body: e.data && e.data.text() }; }
+  // "taken" replaces the alarm (same tag) quietly; offers are loud and sticky.
+  const quiet = d.type === "taken" || d.type === "reminder";
   e.waitUntil(self.registration.showNotification(d.title || "Cardiac arrest nearby", {
     body: d.body || "Someone needs CPR near you.",
     tag: d.incidentId || "cm",
-    renotify: true,
-    requireInteraction: true,
-    vibrate: [300, 120, 300, 120, 600],
+    renotify: !quiet,
+    silent: quiet,
+    requireInteraction: !quiet,
+    vibrate: quiet ? undefined : [300, 120, 300, 120, 600],
     icon: "/icons/icon-192.png",
     badge: "/icons/icon-192.png",
     data: { url: d.url || "/v" },

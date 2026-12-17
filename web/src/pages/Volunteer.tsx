@@ -6,6 +6,7 @@ import { api, config, type Point } from "../lib/api";
 import { signIn, signUp, signOut, onAuth, signedInEmail } from "../lib/auth";
 import { connectLive, type Live } from "../lib/live";
 import { Nav, Toast, useToast } from "../components/Nav";
+import { Walk, Bell, Sun, Badge, Pin, Heart, Arrow } from "../components/Icons";
 import { MapView } from "../components/MapView";
 import { Rhythm } from "../components/Rhythm";
 
@@ -19,8 +20,8 @@ export default function Volunteer() {
   const [toast, setToast] = useToast();
   return (
     <>
-      <Nav right={email ? <button className="link btn ghost small" onClick={signOut}>Sign out</button> : undefined} />
-      <div className="page" style={{ maxWidth: 560 }}>{email ? <Dashboard toast={setToast} /> : <AuthForm toast={setToast} />}</div>
+      <Nav right={email ? <button className="btn sm" onClick={signOut}>Sign out</button> : undefined} />
+      <div className="page" style={{ maxWidth: email ? 600 : 1080 }}>{email ? <Dashboard toast={setToast} /> : <AuthForm toast={setToast} />}</div>
       <Toast msg={toast} />
     </>
   );
@@ -46,22 +47,45 @@ function AuthForm({ toast }: { toast: (s: string) => void }) {
     }
   }
   return (
-    <div className="col" style={{ gap: 18 }}>
-      <div>
-        <div className="section-title" style={{ marginTop: 8 }}>For CPR-trained neighbours</div>
-        <h2>Be the four-minute neighbour.</h2>
-        <p className="muted" style={{ lineHeight: 1.55 }}>When someone near you collapses, you get a push with how far it is <i>on foot</i>. You have 20 seconds to say “I'm going”. Nobody sees where you are until you accept.</p>
-      </div>
-      <form className="card col" onSubmit={submit} style={{ gap: 14 }}>
-        <div className="row" style={{ gap: 6 }}>
-          <button type="button" className={`pill ${mode === "up" ? "red" : ""}`} onClick={() => setMode("up")}>Sign up</button>
-          <button type="button" className={`pill ${mode === "in" ? "red" : ""}`} onClick={() => setMode("in")}>Sign in</button>
+    <div className="vol-auth">
+      <div className="col" style={{ gap: 22 }}>
+        <div>
+          <div className="eyebrow">For CPR-trained neighbours</div>
+          <h1 className="page-h">Be the <span className="serif">four-minute</span> neighbour.</h1>
+          <p className="soft" style={{ lineHeight: 1.6, fontSize: 17, margin: 0 }}>When someone near you collapses, you get an alert with how far it is <i>on foot</i>. You have 20 seconds to say “I'm going”. Nobody sees where you are, and you see nothing about them, until you accept.</p>
         </div>
-        {mode === "up" && <div className="field"><label>Your name</label><input required value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" /></div>}
-        <div className="field"><label>Email</label><input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></div>
-        <div className="field"><label>Password</label><input required type="password" minLength={8} value={pw} onChange={(e) => setPw(e.target.value)} autoComplete={mode === "up" ? "new-password" : "current-password"} /></div>
-        <button className="btn primary block" disabled={busy}>{busy ? "…" : mode === "up" ? "Create account" : "Sign in"}</button>
-      </form>
+        <div className="col" style={{ gap: 10 }}>
+          {[
+            [<Walk key="w" />, "Ranked by real walking routes", "Not straight lines: a rail line or a wall changes who is closest."],
+            [<Bell key="b" />, "Two at a time, 20 seconds each", "No answer? The next two are asked. You are never the only hope."],
+            [<Sun key="s" />, "Winter-morning reminder", "6 AM, Dec–Feb, one tap to go on duty when risk peaks."],
+            [<Badge key="c" />, "Certificate read by Textract", "Upload your CPR card; verified volunteers are asked first."],
+          ].map(([i, h, p]) => (
+            <div key={String(h)} className="row" style={{ alignItems: "flex-start", gap: 14 }}>
+              <span className="ico">{i}</span>
+              <div><b>{h}</b><div className="small muted" style={{ marginTop: 2, lineHeight: 1.5 }}>{p}</div></div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="col" style={{ gap: 16 }}>
+        <div className="notif glass" aria-hidden>
+          <div className="row" style={{ gap: 10 }}><span className="heart"><i /></span><b className="small">Chaar Minute</b><span className="small dim" style={{ marginLeft: "auto" }}>now</span></div>
+          <div style={{ fontWeight: 800, marginTop: 8 }}>Cardiac arrest · 4 min walk</div>
+          <div className="small soft">Someone needs CPR near Park Street. Can you go?</div>
+        </div>
+        <form className="card col" onSubmit={submit} style={{ gap: 14 }}>
+          <div className="seg" style={{ alignSelf: "flex-start" }}>
+            <button type="button" className={mode === "up" ? "on" : ""} onClick={() => setMode("up")}>Sign up</button>
+            <button type="button" className={mode === "in" ? "on" : ""} onClick={() => setMode("in")}>Sign in</button>
+          </div>
+          {mode === "up" && <div className="field"><label>Your name</label><input required value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" /></div>}
+          <div className="field"><label>Email</label><input required type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></div>
+          <div className="field"><label>Password</label><input required type="password" minLength={8} value={pw} onChange={(e) => setPw(e.target.value)} autoComplete={mode === "up" ? "new-password" : "current-password"} /></div>
+          <button className="btn primary lg block" disabled={busy}>{busy ? "…" : mode === "up" ? "Create account" : "Sign in"}</button>
+          <div className="small dim center">Judges: no account needed. <Link to="/judge">Try judge mode →</Link></div>
+        </form>
+      </div>
     </div>
   );
 }
@@ -146,36 +170,43 @@ function Dashboard({ toast }: { toast: (s: string) => void }) {
       <div className="row">
         <div className="grow">
           <div className="tiny muted">Volunteer</div>
-          <div style={{ fontSize: 26, fontWeight: 800, letterSpacing: "-0.02em" }}>{me.name}</div>
+          <div className="page-h" style={{ fontSize: 34, margin: "4px 0 0" }}>{me.name}</div>
         </div>
-        {me.certified ? <span className="pill green">✓ CPR certified</span> : <span className="pill">Not verified</span>}
+        {me.certified ? <span className="pill green"><Badge size={14} /> CPR certified</span> : <span className="pill">Not verified</span>}
       </div>
 
-      <div className="card row" style={{ borderColor: me.onDuty ? "rgba(46,229,157,.45)" : undefined }}>
-        <div className="grow">
-          <div style={{ fontWeight: 800, fontSize: 20 }}>{me.onDuty ? "On duty" : "Off duty"}</div>
-          <div className="small muted">{me.onDuty ? "You can be alerted for emergencies near your base." : "Go on duty when you're home and free."}</div>
+      <div className={`card duty ${me.onDuty ? "on ring-green" : ""}`}>
+        <div className="row">
+          <div className={`duty-dot ${me.onDuty ? "on" : ""}`} />
+          <div className="grow">
+            <div style={{ fontWeight: 800, fontSize: 22, letterSpacing: "-0.02em" }}>{me.onDuty ? "On duty" : "Off duty"}</div>
+            <div className="small muted">{me.onDuty ? "You can be alerted for emergencies within a 2 km walk of your base." : "Go on duty when you're home and free."}</div>
+          </div>
+          <button className={`switch ${me.onDuty ? "on" : ""}`} aria-label="duty" disabled={!!busy} onClick={() => update({ onDuty: !me.onDuty }, "duty")} />
         </div>
-        <button className={`switch ${me.onDuty ? "on" : ""}`} aria-label="duty" disabled={!!busy} onClick={() => update({ onDuty: !me.onDuty }, "duty")} />
+        {me.onDuty && (!me.base || !me.pushEnabled) && <div className="small" style={{ color: "var(--amber)", marginTop: 10 }}>{!me.base ? "Set your base location below so you can be ranked." : "Turn on alerts below so we can reach you."}</div>}
       </div>
 
       <div className="card col" style={{ gap: 10 }}>
-        <div className="row"><div className="grow" style={{ fontWeight: 700 }}>Base location</div><button className="pill" onClick={setBaseHere} disabled={!!busy}>{busy === "base" ? "…" : me.base ? "Update to here" : "Use where I am"}</button></div>
+        <div className="row"><span className="ico"><Pin /></span><div className="grow" style={{ fontWeight: 700 }}>Base location</div><button className="pill" onClick={setBaseHere} disabled={!!busy}>{busy === "base" ? "…" : me.base ? "Update to here" : "Use where I am"}</button></div>
         {me.base ? <div className="minimap"><MapView center={me.base} markers={[{ id: "me", at: me.base, kind: "vol", state: "going", label: "Your base" }]} zoom={15} interactive={false} /></div> : <div className="small muted">Only the ranking engine reads this. It is never shown to anyone.</div>}
       </div>
 
       <div className="card row">
+        <span className="ico"><Bell /></span>
         <div className="grow"><div style={{ fontWeight: 700 }}>Emergency alerts</div><div className="small muted">{me.pushEnabled ? "On, for this device" : "Needed to reach you when the app is closed"}</div></div>
         {me.pushEnabled ? <span className="pill green">On</span> : <button className="btn" onClick={enablePush} disabled={!!busy}>{busy === "push" ? "…" : "Turn on"}</button>}
       </div>
 
       <div className="card row">
+        <span className="ico"><Sun /></span>
         <div className="grow"><div style={{ fontWeight: 700 }}>Winter-morning reminder</div><div className="small muted">6 AM, Dec–Feb: cardiac arrests peak on cold mornings. One tap to go on duty.</div></div>
         <button className={`switch ${me.morningReminder ? "on" : ""}`} aria-label="morning reminder" disabled={!!busy} onClick={() => update({ morningReminder: !me.morningReminder }, "morning")} />
       </div>
 
       <div className="card col" style={{ gap: 10 }}>
         <div className="row">
+          <span className="ico"><Badge /></span>
           <div className="grow"><div style={{ fontWeight: 700 }}>CPR certificate</div><div className="small muted">Photo of your card. Textract reads the name, course and validity.</div></div>
           <button className="btn" onClick={() => fileRef.current?.click()} disabled={!!busy}>{busy === "cert" ? "Reading…" : "Upload"}</button>
           <input ref={fileRef} type="file" accept="image/*,application/pdf" hidden onChange={(e) => e.target.files?.[0] && uploadCert(e.target.files[0])} />
@@ -183,9 +214,10 @@ function Dashboard({ toast }: { toast: (s: string) => void }) {
         {certStatus !== "none" && <div className="small"><span className={`pill ${certStatus === "verified" ? "green" : certStatus === "pending" ? "amber" : ""}`}>{certStatus}</span> {me.certificate?.extracted && <span className="muted">{Object.entries(me.certificate.extracted).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join(" · ")}</span>}</div>}
       </div>
 
-      <Link to="/practice" className="card row" style={{ textDecoration: "none" }}>
+      <Link to="/practice" className="card row lift" style={{ textDecoration: "none" }}>
+        <span className="ico"><Heart /></span>
         <div className="grow"><div style={{ fontWeight: 700 }}>Practice on a pillow</div><div className="small muted">{me.practiceBest ? `Best: ${me.practiceBest}% in the 100–120 band` : "30 seconds. The phone measures your rate."}</div></div>
-        <span style={{ fontSize: 22 }}>→</span>
+        <Arrow />
       </Link>
 
       {offer && <OfferSheet o={offer} respond={respond} />}
@@ -201,7 +233,7 @@ function OfferSheet({ o, respond }: { o: Offer; respond: (d: "accept" | "decline
     return () => clearInterval(iv);
   }, []);
   return (
-    <div className="offer">
+    <div className="sheet">
       <div className="card col" style={{ gap: 14 }}>
         <div className="row"><span className="pill red"><span className="livedot" /> Cardiac arrest nearby</span><span className="grow" /><span className="mono muted">{left}s</span></div>
         <div style={{ fontSize: 44, fontWeight: 800, letterSpacing: "-0.04em", lineHeight: 1 }}>{Math.max(1, Math.round(o.etaS / 60))} min walk</div>
@@ -209,7 +241,7 @@ function OfferSheet({ o, respond }: { o: Offer; respond: (d: "accept" | "decline
         <div className="countdown"><div style={{ width: `${(left / 20) * 100}%` }} /></div>
         <div className="row">
           <button className="btn grow" onClick={() => respond("decline")}>Can't go</button>
-          <button className="btn green big grow" onClick={() => respond("accept")}>I'm going</button>
+          <button className="btn green lg grow" onClick={() => respond("accept")}>I'm going</button>
         </div>
       </div>
     </div>
@@ -248,7 +280,7 @@ function MissionView({ m, me, done, toast }: { m: Mission; me: Me; done: () => v
       <div style={{ height: "50svh", borderRadius: 22, overflow: "hidden", border: "1px solid var(--line)" }}><MapView center={m.location} markers={markers} fit zoom={16} /></div>
       <div className="muted">{m.place}</div>
       <a className="btn block" href={`https://www.google.com/maps/dir/?api=1&destination=${m.location.lat},${m.location.lng}&travelmode=walking`} target="_blank" rel="noreferrer">Open walking directions</a>
-      {!arrived ? <button className="btn green big block" onClick={markArrived}>I've arrived</button> : <button className="btn block" onClick={done}>Done</button>}
+      {!arrived ? <button className="btn green lg block" onClick={markArrived}>I've arrived</button> : <button className="btn block" onClick={done}>Done</button>}
       {cpr && (
         <Rhythm
           lang="en"
