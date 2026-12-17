@@ -1,0 +1,19 @@
+{
+  "name": "chaar-minute-voice",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.1192.0",
+    "@aws-sdk/client-dynamodb": "^3.1192.0",
+    "@aws-sdk/client-iot-data-plane": "^3.1192.0",
+    "@aws-sdk/client-ssm": "^3.1192.0",
+    "@aws-sdk/lib-dynamodb": "^3.1192.0",
+    "@smithy/node-http-handler": "^4.14.2",
+    "ws": "^8.23.3"
+  }
+}

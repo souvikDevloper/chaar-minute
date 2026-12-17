@@ -165,6 +165,7 @@ export function handoverFacts(inc: Incident) {
   const t = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—");
   const firstArrival = inc.responders.map((r) => r.arrivedAt).filter(Boolean).sort()[0];
   const s = inc.cprStats;
+  const measured = !!s && s.compressions > 0;
   return {
     "SOS pressed": t(inc.createdAt),
     "First compression": t(inc.firstCompressionAt),
@@ -172,11 +173,14 @@ export function handoverFacts(inc: Incident) {
     "First trained responder on scene": t(firstArrival),
     "Responders": inc.responders.map((r) => `${r.name} (${r.role})`).join(", ") || "none",
     "Patient at start": inc.patient ? `${inc.patient.conscious === false ? "unresponsive" : inc.patient.conscious ? "responsive" : "responsiveness unknown"}, ${inc.patient.breathing === false ? "not breathing normally" : inc.patient.breathing ? "breathing" : "breathing unknown"}` : "not recorded",
-    "CPR duration (s)": s?.durationS ?? "not recorded",
-    "Compressions": s?.compressions ?? "not recorded",
-    "Median rate (/min)": s?.medianRate ?? "not recorded",
-    "Time in 100–120/min band (%)": s?.inBandPct ?? "not recorded",
-    "Hands-off time (s)": s?.handsOffS ?? "not recorded",
+    // A phone without a motion sensor (or one held in the hand) cannot count
+    // compressions. Say "not measured" so the note never claims there was no CPR.
+    "CPR given": inc.firstCompressionAt ? "yes, compressions were started" : "not recorded",
+    "CPR duration (s)": s?.durationS || "not recorded",
+    "Compressions counted by phone sensor": measured ? s!.compressions : "not measured (no motion sensor reading)",
+    "Median rate (/min)": measured ? s!.medianRate : "not measured",
+    "Time in 100–120/min band (%)": measured ? s!.inBandPct : "not measured",
+    "Hands-off time (s)": measured ? s!.handsOffS : "not measured",
     "Rescuer switches": s?.switches ?? "not recorded",
     "Place": inc.place ?? "—",
   };
@@ -189,7 +193,7 @@ async function handover(inc: Incident) {
     const r = await bedrock.send(
       new ConverseCommand({
         modelId: process.env.NOVA_MODEL ?? "global.amazon.nova-2-lite-v1:0",
-        system: [{ text: "You write a handover note that a bystander shows to an ambulance crew in India. Use ONLY the facts given. Never invent, round or change a number. Never diagnose or suggest drugs. 60 words maximum in English, then the same note in simple Hindi (Devanagari). Plain sentences, no headings, no markdown." }],
+        system: [{ text: "You write a handover note that a bystander shows to an ambulance crew in India. Use ONLY the facts given. Never invent, round or change a number. If a fact says 'not measured', say it was not measured; never turn it into 'no CPR'. Never diagnose or suggest drugs. In the Hindi, write numbers and times with digits 0-9 (not Devanagari digits) and use 'बेहोश' for unresponsive. 60 words maximum in English, then the same note in simple Hindi (Devanagari). Plain sentences, no headings, no markdown." }],
         messages: [{ role: "user", content: [{ text: `Facts:\n${JSON.stringify(facts, null, 1)}` }] }],
         inferenceConfig: { maxTokens: 400, temperature: 0.2 },
         guardrailConfig: process.env.GUARDRAIL_ID ? { guardrailIdentifier: process.env.GUARDRAIL_ID, guardrailVersion: process.env.GUARDRAIL_VERSION ?? "DRAFT" } : undefined,

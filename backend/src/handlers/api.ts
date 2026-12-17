@@ -493,7 +493,13 @@ export async function acceptOffer(inc: Incident, taskToken: string, me: Pick<Vol
     await setOfferStatus(inc.incidentId, me.volunteerId, "accepted").catch(() => undefined);
     return { ok: true, role: "primary", location: inc.location, place: inc.place };
   }
-  const fresh = (await getIncident(inc.incidentId))!;
+  // Someone else won this wave a moment ago. The state machine records the
+  // winner within a second or two, so wait for it before joining as backup.
+  let fresh = (await getIncident(inc.incidentId))!;
+  for (let i = 0; i < 8 && fresh.status === "dispatching"; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    fresh = (await getIncident(inc.incidentId))!;
+  }
   if (fresh.status === "accepted" || fresh.status === "on_scene") {
     if (!fresh.responders.some((r) => r.volunteerId === me.volunteerId)) {
       const responders = [...fresh.responders, { volunteerId: me.volunteerId, name: me.name, acceptedAt: now(), etaS, role: "backup" as const }];

@@ -11,4 +11,6 @@ IMAGE=${1:-$(aws cloudformation describe-stacks --region $REGION --stack-name ch
 (cd backend && node build.mjs)
 cd infra
 sam validate --lint 2>/dev/null || sam validate
-sam deploy --parameter-overrides "IotEndpoint=$IOT" "OriginSecret=$ORIGIN" "VoiceImageUri=$IMAGE"
+PARAMS=("IotEndpoint=$IOT" "OriginSecret=$ORIGIN")
+[ -n "$IMAGE" ] && PARAMS+=("VoiceImageUri=$IMAGE")
+sam deploy --parameter-overrides "${PARAMS[@]}"
