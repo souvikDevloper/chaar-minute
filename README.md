@@ -74,6 +74,11 @@ flowchart LR
 - **Unit tests:** walking-time ranking, offer waves, capability tokens, certificate matching, and the handover safety net that rejects any number not in the logged facts ([`backend/test`](backend/test)). The compression detector is tested on synthetic chest motion at 80–140/min, plus a pause and a still phone ([`cpr.test.ts`](web/src/lib/cpr.test.ts)).
 - **CI:** type-check, tests and builds for the backend, web and voice code, plus `cfn-lint` on the templates ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 - **Real-path test** ([`scripts/real-path.mjs`](scripts/real-path.mjs)): a real (non-demo) SOS where nobody is on duty ranks nobody, widens to 4 km, reports "no volunteers" in under 3 s, offers nothing to anyone, and still writes a correct handover. A fourth SOS from one connection within 10 minutes is refused with "call 108 now". Incidents closed in the middle of dispatch end cleanly.
+- **Real volunteer test** ([`scripts/volunteer-flow.mjs`](scripts/volunteer-flow.mjs)): two signed-in volunteer accounts (marked "test") and a real SOS, with nothing simulated.
+  - Both volunteers are alerted 1.2 s after the SOS. Before accepting, a volunteer gets 403 on the patient's location (Cedar).
+  - The first to accept becomes primary and gets an Amazon Location walking route. The second joins as backup.
+  - Once someone arrives, no more alerts go out. The handover has the arrival time and no volunteer names. After close, the location is gone even for the responder.
+  - In the same run, a drill reached only the drilling volunteer, even with another volunteer on duty 170 m away.
 - **Scale test** ([`scripts/scale.mjs`](scripts/scale.mjs)): 1,000 on-duty volunteers in the index around central Kolkata, then 100 judge-mode emergencies started within 10 seconds, each through the full pipeline. The first run found a real bug: 9 of 100 incidents could not see their own simulated volunteers because the geohash index (a DynamoDB GSI) is eventually consistent and lagged under load. Those are now read by key with a strongly consistent read, and the rerun completed 100 of 100.
 - **Measured so far:**
 
@@ -89,6 +94,7 @@ flowchart LR
 | · ambulance here → handover note | p50 **4 s** |
 | · handover safety net: Nova added "100–120/min", which was not in the facts, so the note was rebuilt from facts | **1 of 100**, caught |
 | Real SOS with nobody on duty: "no volunteers" reported, nobody alerted | **2.7 s** |
+| Real SOS to two signed-in volunteers alerted (no push, app open) | **1.2 s**, 27/27 checks pass |
 | Prank protection: 4th SOS from one connection in 10 minutes | **refused (429)** |
 | Coach announces "help is on the way" and "help has arrived" without being asked | **verified through CloudFront** |
 | E1 roadside drill (real people, real streets) | _Sat 19 Dec_ |
@@ -140,6 +146,7 @@ python scripts/make-clips.py web/public/audio        # offline coaching clips (P
 bash scripts/deploy-web.sh                           # web app → S3 + CloudFront
 node scripts/e2e.mjs                                 # end-to-end check
 node scripts/real-path.mjs                           # real SOS with nobody on duty + rate limit
+node scripts/volunteer-flow.mjs                      # two real test volunteers (.env.test-volunteers) + drill
 TABLE=... LOAD_KEY=... node scripts/scale.mjs 100 1000   # scale test (key derived from the token secret)
 ```
 

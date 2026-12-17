@@ -274,7 +274,8 @@ async function incidentEvent(e: Event, p: Record<string, string>) {
   const inc = await mustGet(p.id);
   const c = caller(e);
   const isResponder = !!c && inc.responders.some((r) => r.volunteerId === c.sub);
-  if (!(await bystanderOk(e, inc.incidentId)) && !isResponder && !inc.demo) throw new HttpError(403, "Not allowed");
+  // Only the bystander (token), a responder or an admin may end an incident, demo or not.
+  if (!(await bystanderOk(e, inc.incidentId)) && !isResponder && !c?.isAdmin) throw new HttpError(403, "Not allowed");
   const b = body(e);
   const type = String(b.type ?? "");
   const by = isResponder ? c!.name : "bystander";
@@ -319,7 +320,8 @@ async function closeIncident(e: Event, p: Record<string, string>) {
   const inc = await mustGet(p.id);
   const c = caller(e);
   const isResponder = !!c && inc.responders.some((r) => r.volunteerId === c.sub);
-  if (!(await bystanderOk(e, inc.incidentId)) && !isResponder && !inc.demo) throw new HttpError(403, "Not allowed");
+  // Only the bystander (token), a responder or an admin may end an incident, demo or not.
+  if (!(await bystanderOk(e, inc.incidentId)) && !isResponder && !c?.isAdmin) throw new HttpError(403, "Not allowed");
   if (inc.status === "closed") return { ok: true, already: true };
   const b = body(e);
   const outcome = ["handed_to_ambulance", "patient_recovered", "stopped"].includes(String(b.outcome)) ? String(b.outcome) : "handed_to_ambulance";
