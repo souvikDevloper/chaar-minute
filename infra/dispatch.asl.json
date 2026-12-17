@@ -71,6 +71,13 @@
       "Catch": [
         {
           "ErrorEquals": [
+            "Stop"
+          ],
+          "ResultPath": "$.waveError",
+          "Next": "WaitForHandover"
+        },
+        {
+          "ErrorEquals": [
             "States.Timeout",
             "AllDeclined"
           ],
@@ -227,7 +234,7 @@
           "accepted.$": "$.accepted"
         }
       },
-      "ResultPath": null,
+      "ResultPath": "$.arrivalWindow",
       "Next": "WaitForArrival",
       "Retry": [
         {
@@ -241,11 +248,14 @@
           "MaxAttempts": 3,
           "BackoffRate": 2
         }
-      ]
+      ],
+      "ResultSelector": {
+        "s.$": "$.Payload.overdueS"
+      }
     },
     "WaitForArrival": {
       "Type": "Task",
-      "Comment": "Stays open until the responder's phone says 'I'm here'. If that takes over 15 minutes, ask the next people.",
+      "Comment": "Stays open until a responder's phone says 'I'm here'. If that takes much longer than their walk (1.6x + 90 s, 4 to 20 min), ask the next people. The earlier responder stays on the list.",
       "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
       "Parameters": {
         "FunctionName": "${DispatchFn}",
@@ -255,7 +265,6 @@
           "token.$": "$$.Task.Token"
         }
       },
-      "TimeoutSeconds": 900,
       "ResultPath": null,
       "Catch": [
         {
@@ -279,7 +288,8 @@
           "MaxAttempts": 3,
           "BackoffRate": 2
         }
-      ]
+      ],
+      "TimeoutSecondsPath": "$.arrivalWindow.s"
     },
     "ArrivalOverdue": {
       "Type": "Task",
@@ -335,7 +345,7 @@
     },
     "WaitForHandover": {
       "Type": "Task",
-      "Comment": "Closes only when a responder or the bystander records the handover to the ambulance (or after an hour).",
+      "Comment": "Closes only when a responder or the bystander records the handover to the ambulance (or after an hour; 15 minutes in judge mode).",
       "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
       "Parameters": {
         "FunctionName": "${DispatchFn}",
@@ -345,7 +355,6 @@
           "token.$": "$$.Task.Token"
         }
       },
-      "TimeoutSeconds": 3600,
       "ResultPath": null,
       "Catch": [
         {
@@ -369,7 +378,8 @@
           "MaxAttempts": 3,
           "BackoffRate": 2
         }
-      ]
+      ],
+      "TimeoutSecondsPath": "$.limits.closeS"
     },
     "WriteHandover": {
       "Type": "Task",

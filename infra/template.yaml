@@ -309,6 +309,9 @@ Resources:
               Action: [geo-places:ReverseGeocode]
               Resource: !Sub arn:aws:geo-places:${AWS::Region}::provider/default
             - Effect: Allow
+              Action: [geo-routes:CalculateRoutes]
+              Resource: !Sub arn:aws:geo-routes:${AWS::Region}::provider/default
+            - Effect: Allow
               Action: ssm:GetParameter
               Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SecretsParam}
             - Effect: Allow
@@ -337,6 +340,7 @@ Resources:
         Push: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /api/me/push, Auth: { Authorizer: Jwt } } }
         Cert: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /api/me/certificate, Auth: { Authorizer: Jwt } } }
         Offer: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /api/me/offer, Auth: { Authorizer: Jwt } } }
+        Drill: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /api/me/drill, Auth: { Authorizer: Jwt } } }
         AdminIncidents: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /api/admin/incidents, Auth: { Authorizer: Jwt } } }
         AdminVolunteers: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /api/admin/volunteers, Auth: { Authorizer: Jwt } } }
         AdminApprove: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: "/api/admin/volunteers/{id}/approve", Auth: { Authorizer: Jwt } } }

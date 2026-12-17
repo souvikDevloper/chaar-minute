@@ -9,15 +9,17 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { SchedulerClient, CreateScheduleCommand, DeleteScheduleCommand } from "@aws-sdk/client-scheduler";
 import {
   ddb, TABLE, now, ttlDays, newId, getIncident, putIncident, patchIncident, addEvent, listEvents,
-  getVolunteer, putVolunteer, getOffer, setOfferStatus, latestOfferFor, listOffers, batchPut, queryPK,
+  getVolunteer, putVolunteer, getOffer, setOfferStatus, latestOfferFor, listOffers, batchPut, queryPK, countHit,
   type Incident, type Volunteer,
 } from "../lib/db.js";
 import { handler, json, body, caller, requireCaller, num, HttpError, logger, type Event, type Caller } from "../lib/http.js";
 import { secrets, signToken, verifyToken } from "../lib/secrets.js";
+import { createHash } from "node:crypto";
+import { clientIp, DUTY_HOURS } from "../lib/rules.js";
 import { geohash, haversine, type Point } from "../lib/geo.js";
 import { authorize } from "../lib/cedar.js";
 import { presignedUrl, publishEvent, topics } from "../lib/iot.js";
-import { startDispatch, taskSuccess, taskFailure, placeLabel, metric, MetricUnit } from "../lib/aws.js";
+import { startDispatch, taskSuccess, taskFailure, placeLabel, metric, walkPath } from "../lib/aws.js";
 
 const s3 = new S3Client({});
 const location = new LocationClient({});
@@ -42,6 +44,7 @@ const routes: Record<string, Route> = {
   "POST /api/me/push": savePush,
   "POST /api/me/certificate": certificateUrl,
   "GET /api/me/offer": myOffer,
+  "POST /api/me/drill": drill,
   "GET /api/admin/incidents": adminIncidents,
   "GET /api/admin/volunteers": adminVolunteers,
   "POST /api/admin/volunteers/{id}/approve": adminApprove,
@@ -100,11 +103,28 @@ async function bump(field: string, by = 1) {
   );
 }
 
+/** Per-connection limits on the anonymous endpoints. A prank SOS wakes real
+ *  people, so real SOS is the strictest. The load-test script carries a key
+ *  derived from the token secret and skips the per-connection limits. */
+async function rateLimit(e: Event, name: string, max: number, windowS: number) {
+  const s = await secrets();
+  const loadKey = createHash("sha256").update(`${s.tokenSecret}:load-test`).digest("hex").slice(0, 32);
+  if (e.headers["x-load-test"] === loadKey) return;
+  const ip = clientIp(e.headers, e.requestContext?.http?.sourceIp);
+  const n = await countHit(`${name}#${ip}`, windowS);
+  if (n > max) {
+    logger.warn("Rate limited", { name, n });
+    throw new HttpError(429, name === "sos"
+      ? "Too many SOS from this connection. If this is a real emergency, call 108 now."
+      : "Too many requests from this connection. Please wait a few minutes.");
+  }
+}
+
 function readPoint(b: Record<string, unknown>): Point {
   return { lat: num(b.lat, "lat", 6, 37.5), lng: num(b.lng, "lng", 68, 97.5) }; // India's bounding box
 }
 
-async function newIncident(loc: Point, b: Record<string, unknown>, demo: boolean) {
+async function newIncident(loc: Point, b: Record<string, unknown>, demo: boolean, extra: Partial<Incident> = {}) {
   const incidentId = newId();
   const s = await secrets();
   const place = await placeLabel(loc);
@@ -121,6 +141,7 @@ async function newIncident(loc: Point, b: Record<string, unknown>, demo: boolean
     createdAt: now(),
     responders: [],
     ttl: ttlDays(demo ? 3 : 30),
+    ...extra,
   };
   await putIncident(inc);
   await ddb.send(new PutCommand({
@@ -132,10 +153,11 @@ async function newIncident(loc: Point, b: Record<string, unknown>, demo: boolean
 }
 
 async function createIncident(e: Event) {
+  await rateLimit(e, "sos", 3, 600);
   const b = body(e);
   const loc = readPoint(b);
   const { incidentId, s, place } = await newIncident(loc, b, false);
-  const executionArn = await startDispatch(incidentId);
+  const executionArn = await startDispatch(incidentId, false);
   await patchIncident(incidentId, { executionArn });
   await bump("incidents");
   return {
@@ -149,6 +171,8 @@ async function createIncident(e: Event) {
 /** Judge mode: a real incident through the real state machine, but answered
  *  by simulated volunteers placed around it. Clearly flagged as demo. */
 async function createDemoIncident(e: Event) {
+  await rateLimit(e, "demo", 8, 600);
+  if ((await countHit("demo-all", 3600)) > 600) throw new HttpError(429, "Judge mode is very busy right now. Please try again in a few minutes.");
   const b = body(e);
   const loc = b.lat ? readPoint(b) : { lat: 22.5550, lng: 88.3480 }; // default: a park in central Kolkata
   const { incidentId, s, place } = await newIncident(loc, b, true);
@@ -175,7 +199,7 @@ async function createDemoIncident(e: Event) {
     } as Volunteer & { botBehaviour: string; botDelayS?: number };
   });
   await batchPut(items as unknown as Record<string, unknown>[]);
-  const executionArn = await startDispatch(incidentId);
+  const executionArn = await startDispatch(incidentId, true);
   await patchIncident(incidentId, { executionArn });
   return {
     incidentId,
@@ -344,6 +368,7 @@ async function liveAll(e: Event) {
 }
 
 async function practice(e: Event) {
+  await rateLimit(e, "practice", 20, 600);
   const b = body(e);
   const item = {
     PK: "PRACTICE",
@@ -378,7 +403,8 @@ async function ensureMe(c: Caller): Promise<Volunteer> {
 
 function meView(v: Volunteer) {
   const { PK, SK, GSI1PK, GSI1SK, push, ...rest } = v;
-  return { ...rest, pushEnabled: !!push };
+  const expired = !!v.onDuty && !!v.dutyUntil && Date.parse(v.dutyUntil) < Date.now();
+  return { ...rest, onDuty: v.onDuty && !expired, pushEnabled: !!push };
 }
 
 async function getMe(e: Event) {
@@ -394,10 +420,15 @@ async function putMe(e: Event) {
   if (typeof b.phone === "string") next.phone = b.phone.replace(/[^\d+]/g, "").slice(0, 15);
   if (b.base && typeof b.base === "object") next.base = readPoint(b.base as Record<string, unknown>);
   if (typeof b.baseLabel === "string") next.baseLabel = b.baseLabel.slice(0, 80);
+  // An expired duty counts as off, so turning it on again is a fresh start.
+  const wasOn = v.onDuty && (!v.dutyUntil || Date.parse(v.dutyUntil) > Date.now());
   if (typeof b.onDuty === "boolean") {
     if (b.onDuty && !next.base) throw new HttpError(400, "Set your base location before going on duty");
     if (b.onDuty !== v.onDuty) await bump("onDuty", b.onDuty ? 1 : -1);
     next.onDuty = b.onDuty;
+    if (b.onDuty) next.dutyUntil = new Date(Date.now() + DUTY_HOURS * 3600_000).toISOString(); // also extends
+    else delete next.dutyUntil;
+    if (b.onDuty && !wasOn) next.lastSeenAt = now();
   }
   if (next.onDuty && next.base) {
     next.GSI1PK = `DUTY#${geohash(next.base)}`;
@@ -458,6 +489,14 @@ async function certificateUrl(e: Event) {
 
 async function myOffer(e: Event) {
   const c = requireCaller(e);
+  // Heartbeat: an open app counts as reachable even without push (iPhone Safari).
+  const cut = new Date(Date.now() - 60_000).toISOString();
+  await ddb.send(new UpdateCommand({
+    TableName: TABLE, Key: { PK: `VOL#${c.sub}`, SK: "PROFILE" },
+    UpdateExpression: "SET lastSeenAt = :n",
+    ConditionExpression: "attribute_exists(PK) AND (attribute_not_exists(lastSeenAt) OR lastSeenAt < :cut)",
+    ExpressionAttributeValues: { ":n": now(), ":cut": cut },
+  })).catch(() => undefined);
   const o = await latestOfferFor(c.sub);
   if (!o || o.status !== "offered" || Date.now() - Date.parse(o.offeredAt) > 25_000) return { offer: null };
   const inc = await getIncident(o.incidentId);
@@ -483,12 +522,38 @@ async function respond(e: Event, p: Record<string, string>) {
     if (wave.every((o) => o.status === "declined" || o.volunteerId === c.sub)) await taskFailure(offer.taskToken, "AllDeclined");
     return { ok: true };
   }
-  return acceptOffer(inc, offer.taskToken, me);
+  const b = body(e);
+  const from = b.lat !== undefined ? readPoint(b) : me.base;
+  return acceptOffer(inc, offer.taskToken, me, from);
 }
 
-export async function acceptOffer(inc: Incident, taskToken: string, me: Pick<Volunteer, "volunteerId" | "name">) {
+/** The walking route from the responder to the patient (Amazon Location),
+ *  shown on both phones. Best effort: a missing route never blocks accepting. */
+async function routeFor(from: Point | undefined, to: Point): Promise<[number, number][] | undefined> {
+  if (!from) return undefined;
+  try {
+    const p = await Promise.race([walkPath(from, to), new Promise<never>((_, rej) => setTimeout(() => rej(new Error("slow")), 2500))]);
+    if (p.coords.length < 2) return undefined;
+    const step = Math.max(1, Math.ceil(p.coords.length / 150));
+    const pts = p.coords.filter((_, i) => i % step === 0 || i === p.coords.length - 1);
+    return pts.map(([x, y]) => [Math.round(x * 1e5) / 1e5, Math.round(y * 1e5) / 1e5]);
+  } catch {
+    return undefined;
+  }
+}
+
+async function saveRoute(incidentId: string, volunteerId: string, route?: [number, number][]) {
+  if (!route) return;
+  const fresh = await getIncident(incidentId);
+  if (!fresh) return;
+  const responders = fresh.responders.map((r) => (r.volunteerId === volunteerId ? { ...r, route } : r));
+  if (responders.some((r) => r.volunteerId === volunteerId)) await patchIncident(incidentId, { responders });
+}
+
+export async function acceptOffer(inc: Incident, taskToken: string, me: Pick<Volunteer, "volunteerId" | "name">, from?: Point) {
   const offer = await getOffer(inc.incidentId, me.volunteerId);
   const etaS = offer?.etaS ?? 0;
+  const routeP = routeFor(from, inc.location);
   // Two people can tap "I'm going" in the same instant, and Step Functions may
   // accept both SendTaskSuccess calls. An atomic claim per wave picks exactly
   // one primary; everyone else becomes backup.
@@ -506,7 +571,10 @@ export async function acceptOffer(inc: Incident, taskToken: string, me: Pick<Vol
   const won = claimed && (await taskSuccess(taskToken, { volunteerId: me.volunteerId, name: me.name, etaS }));
   if (won) {
     await setOfferStatus(inc.incidentId, me.volunteerId, "accepted").catch(() => undefined);
-    return { ok: true, role: "primary", location: inc.location, place: inc.place };
+    const route = await routeP;
+    // The state machine writes the responder a moment later; attach the route once it has.
+    void (async () => { for (let i = 0; i < 10; i++) { const f = await getIncident(inc.incidentId); if (f?.responders.some((r) => r.volunteerId === me.volunteerId)) return saveRoute(inc.incidentId, me.volunteerId, route); await new Promise((r) => setTimeout(r, 400)); } })();
+    return { ok: true, role: "primary", location: inc.location, place: inc.place, route };
   }
   // Someone else won this wave a moment ago. The state machine records the
   // winner within a second or two, so wait for it before joining as backup.
@@ -516,14 +584,15 @@ export async function acceptOffer(inc: Incident, taskToken: string, me: Pick<Vol
     fresh = (await getIncident(inc.incidentId))!;
   }
   if (fresh.status === "accepted" || fresh.status === "on_scene") {
+    const route = await routeP;
     if (!fresh.responders.some((r) => r.volunteerId === me.volunteerId)) {
-      const responders = [...fresh.responders, { volunteerId: me.volunteerId, name: me.name, acceptedAt: now(), etaS, role: "backup" as const }];
+      const responders = [...fresh.responders, { volunteerId: me.volunteerId, name: me.name, acceptedAt: now(), etaS, role: "backup" as const, ...(route ? { route } : {}) }];
       await patchIncident(inc.incidentId, { responders });
       await addEvent(inc.incidentId, "backup_accepted", { name: me.name, etaS });
       await publishEvent(inc.incidentId, "backup_accepted", { name: me.name, etaS });
     }
     await setOfferStatus(inc.incidentId, me.volunteerId, "accepted").catch(() => undefined);
-    return { ok: true, role: "backup", location: fresh.location, place: fresh.place };
+    return { ok: true, role: "backup", location: fresh.location, place: fresh.place, route };
   }
   throw new HttpError(409, "This request has expired. Thank you for responding.");
 }
@@ -539,14 +608,46 @@ export async function markArrived(inc: Incident, volunteerId: string) {
   if (!r) throw new HttpError(403, "You are not a responder on this incident");
   if (r.arrivedAt) return { ok: true };
   const at = now();
-  const responders = inc.responders.map((x) => (x.volunteerId === volunteerId ? { ...x, arrivedAt: at } : x));
-  await patchIncident(inc.incidentId, { responders });
+  const fresh = (await getIncident(inc.incidentId)) ?? inc; // responders may have changed since the caller read it
+  const responders = fresh.responders.map((x) => (x.volunteerId === volunteerId ? { ...x, arrivedAt: at } : x));
+  // Arrival is what matters, whether or not the state machine is still waiting for it.
+  await patchIncident(inc.incidentId, fresh.status === "closed" ? { responders } : { responders, status: "on_scene" });
   const secs = Math.round((Date.parse(at) - Date.parse(inc.createdAt)) / 1000);
   await addEvent(inc.incidentId, "arrived", { name: r.name, secondsFromSos: secs });
   await publishEvent(inc.incidentId, "arrived", { name: r.name, secondsFromSos: secs });
   if (!inc.demo) metric("SecondsToVolunteerArrival", secs);
-  if (inc.arrivalToken) await taskSuccess(inc.arrivalToken, { volunteerId, at });
+  if (fresh.arrivalToken) await taskSuccess(fresh.arrivalToken, { volunteerId, at });
   return { ok: true };
+}
+
+/** "Send me a test alert": a judge-mode incident ~250 m from the volunteer,
+ *  where they are the only real person asked (first, before any simulated
+ *  volunteer). Lets anyone try the whole responder side with one phone. */
+async function drill(e: Event) {
+  const c = requireCaller(e);
+  if ((await countHit(`drill#${c.sub}`, 3600)) > 6) throw new HttpError(429, "That's enough drills for this hour. Thank you for practising!");
+  const me = await ensureMe(c);
+  const b = body(e);
+  const here = b.lat !== undefined ? readPoint(b) : me.base;
+  if (!here) throw new HttpError(400, "Set your base location first");
+  const bearing = Math.random() * 2 * Math.PI;
+  const loc = {
+    lat: here.lat + (250 * Math.cos(bearing)) / 111320,
+    lng: here.lng + (250 * Math.sin(bearing)) / (111320 * Math.cos((here.lat * Math.PI) / 180)),
+  };
+  const { incidentId, s, place } = await newIncident(loc, { lang: b.lang }, true, { drill: true, drillVolunteerId: c.sub, drillFrom: here });
+  // Two simulated neighbours further away who never answer, so the drill
+  // still shows the next wave if the volunteer lets the offer run out.
+  const bots = [["Meera (sim)", 900, 60], ["Dev (sim)", 1100, 220]] as const;
+  await batchPut(bots.map(([name, dist, deg], i) => {
+    const rad = (deg * Math.PI) / 180;
+    const base = { lat: loc.lat + (dist * Math.cos(rad)) / 111320, lng: loc.lng + (dist * Math.sin(rad)) / (111320 * Math.cos((loc.lat * Math.PI) / 180)) };
+    const id = `bot-${incidentId}-${i}`;
+    return { PK: `VOL#${id}`, SK: "PROFILE", volunteerId: id, name, onDuty: true, base, certified: false, isBot: true, botBehaviour: "ignore", demoIncidentId: incidentId, GSI1PK: `DUTY#${geohash(base)}`, GSI1SK: id, createdAt: now(), ttl: ttlDays(1) };
+  }));
+  const executionArn = await startDispatch(incidentId, true);
+  await patchIncident(incidentId, { executionArn });
+  return { incidentId, place, location: loc, token: signToken(s.tokenSecret, incidentId, "bystander") };
 }
 
 // ---------------------------------------------------------------- admin

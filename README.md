@@ -56,7 +56,7 @@ flowchart LR
 | Service | What it does here | Code |
 |---|---|---|
 | **Step Functions** | The dispatch engine. It ranks volunteers, then offers waves of two with `waitForTaskToken`: a 20 s timeout moves to the next wave, and a whole wave declining fails fast. If nobody is near, it widens to 4 km. After that it waits for arrival (re-dispatching if overdue), waits for close, and writes the handover. | [`infra/dispatch.asl.json`](infra/dispatch.asl.json), [`dispatch.ts`](backend/src/handlers/dispatch.ts) |
-| **Amazon Location** | `CalculateRouteMatrix` (pedestrian) ranks by walking time, with a guard for missing footpaths. `ReverseGeocode` names the place. Map tiles come through an API key. | [`geo.ts`](backend/src/lib/geo.ts), [`aws.ts`](backend/src/lib/aws.ts) |
+| **Amazon Location** | `CalculateRouteMatrix` (pedestrian) ranks by walking time, with a guard for missing footpaths. `CalculateRoutes` draws the accepted volunteer's walking route on both phones. `ReverseGeocode` names the place for the 108 call. Map tiles come through an API key. | [`geo.ts`](backend/src/lib/geo.ts), [`aws.ts`](backend/src/lib/aws.ts) |
 | **Bedrock · Nova 2 Sonic** | A live Hindi/English voice coach over a bidirectional stream. It has two tools: `record_patient_status` writes to DynamoDB and IoT, and `get_help_status` reads the live ETA, so it never invents a helper's name or a time. | [`voice/server.mjs`](voice/server.mjs) |
 | **Bedrock · Nova 2 Lite + Guardrails** | Writes the bilingual handover note from logged facts. Guardrails deny diagnosis and drug advice, and any number not present in the facts discards the note. | [`dispatch.ts`](backend/src/handlers/dispatch.ts) |
 | **Verified Permissions (Cedar)** | A volunteer's live location exists only after they accept, and the patient's location is visible only to accepted responders while the incident is open. Every decision is logged and shown in the console. | [`template.yaml`](infra/template.yaml) (policies), [`cedar.ts`](backend/src/lib/cedar.ts) |
@@ -65,7 +65,7 @@ flowchart LR
 | **Cognito** | Volunteer accounts. An optional-auth Lambda authorizer lets anonymous bystanders and signed-in volunteers share routes. | [`small.ts`](backend/src/handlers/small.ts) |
 | **Textract** | Reads a CPR certificate photo (name, course, validity) and auto-verifies when it matches. | [`small.ts`](backend/src/handlers/small.ts) |
 | **EventBridge Scheduler** | The 6 AM winter-morning reminder, per volunteer. | [`api.ts`](backend/src/handlers/api.ts) |
-| **DynamoDB** | A single table with on-duty volunteers indexed by geohash cell, plus offers, events and TTLs. | [`db.ts`](backend/src/lib/db.ts) |
+| **DynamoDB** | A single table with on-duty volunteers indexed by geohash cell, plus offers, events, per-connection rate counters and TTLs. | [`db.ts`](backend/src/lib/db.ts) |
 | **CloudFront, S3, Lambda, API Gateway, SSM, CloudWatch, X-Ray** | Hosting, compute, secrets, metrics (`SecondsToFirstCompression`, `SecondsToFirstAccept`), a dashboard and alarms. | [`template.yaml`](infra/template.yaml) |
 
 ## Execution
@@ -73,18 +73,27 @@ flowchart LR
 - **The end-to-end test runs against the live stack** ([`scripts/e2e.mjs`](scripts/e2e.mjs)): SOS → ranked → wave 1 (a decline, then a 20 s timeout) → wave 2 accept, plus a backup → arrival → close → handover. Every stage is asserted.
 - **Unit tests:** walking-time ranking, offer waves, capability tokens, certificate matching, and the handover safety net that rejects any number not in the logged facts ([`backend/test`](backend/test)). The compression detector is tested on synthetic chest motion at 80–140/min, plus a pause and a still phone ([`cpr.test.ts`](web/src/lib/cpr.test.ts)).
 - **CI:** type-check, tests and builds for the backend, web and voice code, plus `cfn-lint` on the templates ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+- **Real-path test** ([`scripts/real-path.mjs`](scripts/real-path.mjs)): a real (non-demo) SOS where nobody is on duty ranks nobody, widens to 4 km, reports "no volunteers" in under 3 s, offers nothing to anyone, and still writes a correct handover. A fourth SOS from one connection within 10 minutes is refused with "call 108 now". Incidents closed in the middle of dispatch end cleanly.
+- **Scale test** ([`scripts/scale.mjs`](scripts/scale.mjs)): 1,000 on-duty volunteers in the index around central Kolkata, then 100 judge-mode emergencies started within 10 seconds, each through the full pipeline. The first run found a real bug: 9 of 100 incidents could not see their own simulated volunteers because the geohash index (a DynamoDB GSI) is eventually consistent and lagged under load. Those are now read by key with a strongly consistent read, and the rerun completed 100 of 100.
 - **Measured so far:**
 
 | Evidence | Result |
 |---|---|
 | Voice coach, first audio after connecting (Fargate in Mumbai → Sonic in Tokyo) | **1.6 s** |
 | Ranking six volunteers by walking route | **207–352 ms** |
-| Full judge-mode incident, SOS to handover (e2e, 17 Dec) | **78 s** |
+| Full judge-mode incident, SOS to handover (e2e, 17 Dec) | **82 s** |
+| E5 scale test: 100 emergencies in 10 s, 1,000 volunteers in the index (17 Dec) | **100/100 completed** end to end |
+| · create incident (API) | p50 **247 ms**, p95 1.2 s |
+| · ranking by walking time, under that load | p50 **573 ms**, p95 1.1 s |
+| · SOS → volunteer accepts / arrives (judge mode includes a planned 20 s timeout) | p50 **28 s** / **74 s**, p95 28 s / 75 s |
+| · ambulance here → handover note | p50 **4 s** |
+| · handover safety net: Nova added "100–120/min", which was not in the facts, so the note was rebuilt from facts | **1 of 100**, caught |
+| Real SOS with nobody on duty: "no volunteers" reported, nobody alerted | **2.7 s** |
+| Prank protection: 4th SOS from one connection in 10 minutes | **refused (429)** |
 | Coach announces "help is on the way" and "help has arrived" without being asked | **verified through CloudFront** |
 | E1 roadside drill (real people, real streets) | _Sat 19 Dec_ |
 | E2 sensor rate accuracy against a metronome | _pending_ |
 | E3 first-time-user test (5 people, one aged 55+, SUS) | _pending_ |
-| E5 scale test (1,000 volunteers, 100 incidents) | _pending_ |
 
 **Safety rules in the code:**
 - Coaching follows IRC compression-only life support.
@@ -93,6 +102,13 @@ flowchart LR
 - Demo incidents never dial 108.
 - Simulated volunteers are always labelled.
 
+**Who gets alerted, and when to stop** ([`rules.ts`](backend/src/lib/rules.ts), tested in [`rules.test.ts`](backend/test/rules.test.ts)):
+- Demo and drill incidents only ever reach their own simulated volunteers (plus the drilling volunteer). A demo can never wake a real person.
+- A real incident only alerts people who are on duty, reachable (push alerts on, or the app open in the last 2 minutes) and inside their duty window. Duty lasts 12 hours, so a forgotten toggle doesn't mean alerts at 3 AM.
+- No new wave goes out once a responder has arrived or the bystander has handed over. Responders still walking get a quiet "stand down" alert.
+- The arrival deadline scales with the walking time (1.6 × ETA + 90 s, between 4 and 20 minutes). If it passes, the next volunteers are offered and the first one is kept on the case.
+- Each live voice session ends when the incident closes, with at most 2 at a time per incident.
+- Rate limits per connection: SOS 3 per 10 min, demo 8 per 10 min (and 600 per hour in total), practice 20 per 10 min. The connection is identified by CloudFront's viewer address, which a client cannot spoof.
 ## Demo video
 
 _Link at submission._ It shows the roadside drill, judge mode, the AWS console (the Step Functions graph and an X-Ray trace) and every number in the table above.
@@ -102,7 +118,10 @@ _Link at submission._ It shows the roadside drill, judge mode, the AWS console (
 - **Built for panic.** The SOS screen is one button, with no login and no form. After that there is one action per screen in huge Hindi text with an English subtitle, and **Call 108** always one tap away.
 - **The coach speaks first.** A frozen bystander hears instructions before they have to think of a question. They can interrupt it (barge-in), and it answers "when will help come?" from live data.
 - **The beat:** 110/min (the middle of the 100–120 band) as a sound, a vibration and a pulsing circle. With the phone under the hands, the accelerometer shows the live rate and says "faster" or "slower".
-- **Works without data:** recorded Polly coaching clips are cached by the service worker, so the steps still play if the network drops.
+- **Works without data or location:** if the SOS can't reach the server, or the phone can't get a location, the screen says why and goes straight into offline coaching: Call 108, the recorded Hindi/English steps (cached by the service worker) and the compression beat, with a "try again" button. The GPS warms up as soon as the SOS screen opens, so the tap rarely waits for a cold fix.
+- **Built for the 108 call:** the address (Amazon Location reverse geocode) and coordinates are on screen to read out, and one tap shares a map link with family on WhatsApp.
+- **iPhone audio:** all sound runs through one Web Audio context unlocked inside the first tap, so the coach and the beat aren't silenced by iOS autoplay rules.
+- **For volunteers:** a "Try a test alert" button runs a private drill about 250 m away: the real alert, route and coach, with only simulated neighbours, and nobody else alerted. A mission survives a reload or a locked phone. Arrival is marked automatically within 35 m. The volunteer sees whether the patient is breathing and how long the bystander has been pushing before they get there. iPhone users get the "Add to Home Screen" step that iOS needs before it allows alerts.
 - **Privacy:** nobody sees a volunteer's location until they accept, and only while the incident is open (a Cedar policy).
 
 ---
@@ -120,6 +139,8 @@ bash scripts/deploy.sh "$IMAGE"                      # SAM stack
 python scripts/make-clips.py web/public/audio        # offline coaching clips (Polly)
 bash scripts/deploy-web.sh                           # web app → S3 + CloudFront
 node scripts/e2e.mjs                                 # end-to-end check
+node scripts/real-path.mjs                           # real SOS with nobody on duty + rate limit
+TABLE=... LOAD_KEY=... node scripts/scale.mjs 100 1000   # scale test (key derived from the token secret)
 ```
 
 ## AI tools used

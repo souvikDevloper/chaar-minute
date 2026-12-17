@@ -3,11 +3,12 @@
 // words the handover note, from facts the code already logged.
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import {
-  now, ttlDays, getIncident, patchIncident, addEvent, getVolunteer, volunteersInCells, putOffer, listOffers,
+  now, ttlDays, getIncident, patchIncident, addEvent, getVolunteer, volunteersInCells, volunteersById, putOffer, listOffers,
   setOfferStatus, type Incident,
 } from "../lib/db.js";
 import { haversine, neighbourCells, rankCandidates, waves, type Candidate, type Ranked } from "../lib/geo.js";
-import { walkMatrix, invokeAsync, metric, taskSuccess, MetricUnit } from "../lib/aws.js";
+import { walkMatrix, invokeAsync, metric, taskSuccess, taskFailure, MetricUnit } from "../lib/aws.js";
+import { eligible, arrivalWindowS } from "../lib/rules.js";
 import { publishEvent } from "../lib/iot.js";
 import { sendPush } from "../lib/push.js";
 import { logger } from "../lib/http.js";
@@ -45,8 +46,19 @@ export async function handle(input: Input) {
 
 async function rank(inc: Incident, widened: boolean) {
   const t0 = Date.now();
-  const pool = (await volunteersInCells(neighbourCells(inc.location)))
-    .filter((v) => v.onDuty && v.base && (!v.isBot || v.demoIncidentId === inc.incidentId) && (inc.demo || !v.isBot));
+  const t = Date.now();
+  const [indexed, own] = await Promise.all([
+    volunteersInCells(neighbourCells(inc.location)),
+    // A demo's simulated neighbours have known ids (bot-<incident>-0..5): read them directly.
+    inc.demo ? volunteersById([0, 1, 2, 3, 4, 5].map((i) => `bot-${inc.incidentId}-${i}`)) : Promise.resolve([]),
+  ]);
+  const seen = new Set<string>();
+  const pool = [...own, ...indexed].filter((v) => !seen.has(v.volunteerId) && seen.add(v.volunteerId) && eligible(v, inc, t));
+  // A drill volunteer is ranked from where they started the drill, on or off duty.
+  if (inc.drillVolunteerId && !pool.some((v) => v.volunteerId === inc.drillVolunteerId)) {
+    const v = await getVolunteer(inc.drillVolunteerId);
+    if (v) pool.push({ ...v, base: inc.drillFrom ?? v.base });
+  }
   const asked = new Set((await listOffers(inc.incidentId)).map((o) => o.volunteerId));
   const fresh = pool.filter((v) => !asked.has(v.volunteerId));
   const limit = widened ? 4000 : 2000;
@@ -78,6 +90,11 @@ async function rank(inc: Incident, widened: boolean) {
 }
 
 async function offer(inc: Incident, input: Input) {
+  // Over already (the ambulance came, or a responder is there)? Alert nobody else.
+  if (inc.closeRequestedAt || inc.status === "closed" || inc.responders.some((r) => r.arrivedAt)) {
+    await taskFailure(input.token!, "Stop", "Incident no longer needs more volunteers");
+    return {};
+  }
   const n = input.wave!.value;
   const wave = input.dispatch!.waves[n] ?? [];
   const at = now();
@@ -97,7 +114,7 @@ async function offer(inc: Incident, input: Input) {
           incidentId: inc.incidentId,
           title: inc.lang === "hi" ? "कार्डियक अरेस्ट — क्या आप जा सकते हैं?" : "Cardiac arrest nearby. Can you go?",
           body: `${Math.round(c.straightM)} m · ${Math.ceil(c.etaS / 60)} min walk · ${inc.place ?? ""}`.trim(),
-          url: "/v",
+          url: `/v?offer=${inc.incidentId}`,
         }, v?.volunteerId);
       }
     }),
@@ -119,8 +136,12 @@ async function nextWave(inc: Incident, input: Input) {
 
 async function accepted(inc: Incident, input: Input) {
   const a = input.accepted!;
-  const responders = [{ volunteerId: a.volunteerId, name: a.name, acceptedAt: now(), etaS: a.etaS, role: "primary" as const }];
-  await patchIncident(inc.incidentId, { status: "accepted", responders });
+  // After a re-dispatch (first responder overdue) the earlier responder stays
+  // on the list: they may still turn up first.
+  const kept = inc.responders.filter((r) => r.volunteerId !== a.volunteerId);
+  const responders = [...kept, { volunteerId: a.volunteerId, name: a.name, acceptedAt: now(), etaS: a.etaS, role: kept.length ? "backup" as const : "primary" as const }];
+  const status = responders.some((r) => r.arrivedAt) ? "on_scene" : "accepted";
+  await patchIncident(inc.incidentId, { status, responders });
   const others = (await listOffers(inc.incidentId)).filter((o) => o.status === "offered" && o.volunteerId !== a.volunteerId);
   await Promise.all(others.map(async (o) => {
     await setOfferStatus(inc.incidentId, o.volunteerId, "superseded", "offered").catch(() => undefined);
@@ -132,8 +153,8 @@ async function accepted(inc: Incident, input: Input) {
   const secs = Math.round((Date.now() - Date.parse(inc.createdAt)) / 1000);
   await addEvent(inc.incidentId, "accepted", { name: a.name, etaS: a.etaS, secondsFromSos: secs });
   await publishEvent(inc.incidentId, "accepted", { name: a.name, etaS: a.etaS, secondsFromSos: secs });
-  if (!inc.demo) metric("SecondsToFirstAccept", secs);
-  return { ok: true };
+  if (!inc.demo && !kept.length) metric("SecondsToFirstAccept", secs);
+  return { ok: true, overdueS: arrivalWindowS(a.etaS) };
 }
 
 async function awaitArrival(inc: Incident, token: string) {
@@ -143,7 +164,7 @@ async function awaitArrival(inc: Incident, token: string) {
 }
 
 async function overdue(inc: Incident) {
-  await addEvent(inc.incidentId, "arrival_overdue", {});
+  await addEvent(inc.incidentId, "arrival_overdue", { names: inc.responders.map((r) => r.name) });
   await publishEvent(inc.incidentId, "arrival_overdue", {});
   return { ok: true };
 }
@@ -155,6 +176,12 @@ async function onScene(inc: Incident) {
 }
 
 async function noVolunteers(inc: Incident) {
+  if (inc.closeRequestedAt || inc.status === "closed") return { ok: true };
+  if (inc.responders.length) {
+    // Someone is already on the way; there is just nobody else to add.
+    await addEvent(inc.incidentId, "no_more_volunteers", {});
+    return { ok: true };
+  }
   await patchIncident(inc.incidentId, { status: "no_volunteers" });
   await addEvent(inc.incidentId, "no_volunteers", {});
   await publishEvent(inc.incidentId, "no_volunteers", { message: "No volunteer could come. Keep pushing; the coach stays with you." });
@@ -163,7 +190,7 @@ async function noVolunteers(inc: Incident) {
 
 async function awaitClose(inc: Incident, token: string) {
   await patchIncident(inc.incidentId, { closeToken: token });
-  const fresh = (await getIncident(inc.incidentId)) as Incident & { closeRequestedAt?: string };
+  const fresh = await getIncident(inc.incidentId);
   if (fresh?.closeRequestedAt) await taskSuccess(token, { early: true });
 }
 
@@ -255,5 +282,10 @@ async function close(inc: Incident) {
   await patchIncident(inc.incidentId, { status: "closed", closedAt: at, arrivalToken: null, closeToken: null });
   await addEvent(inc.incidentId, "closed", {});
   await publishEvent(inc.incidentId, "closed", {});
+  // Anyone still walking can stop: tell them, and thank them.
+  await Promise.all(inc.responders.filter((r) => !r.arrivedAt && !r.volunteerId.startsWith("bot-")).map(async (r) => {
+    const v = await getVolunteer(r.volunteerId);
+    await sendPush(v?.push, { type: "standdown", incidentId: inc.incidentId, url: "/v", title: "Handed over. Thank you.", body: "The patient is with the ambulance team. You can stand down." }, v?.volunteerId);
+  }));
   return { ok: true };
 }

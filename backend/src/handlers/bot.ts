@@ -39,22 +39,22 @@ export async function handle(e: In) {
     return;
   }
 
-  const res = await acceptOffer(inc, e.taskToken, v).catch(() => undefined);
+  const res = await acceptOffer(inc, e.taskToken, v, v.base).catch(() => undefined);
   if (!res) return;
-  await walk(e.incidentId, v.name, v.base!, inc.location);
+  await walk(e.incidentId, v.name, v.base!, inc.location, res.route);
   const fresh = await getIncident(e.incidentId);
   if (!fresh) return;
   await markArrived(fresh, v.volunteerId).catch(() => undefined);
   if (res.role === "primary") await simulatedCpr(e.incidentId, v.name);
 }
 
-async function walk(incidentId: string, name: string, from: Point, to: Point) {
-  let coords: [number, number][] = [];
+async function walk(incidentId: string, name: string, from: Point, to: Point, known?: [number, number][]) {
+  let coords: [number, number][] = known ?? [];
   let seconds = haversine(from, to) / 1.3;
   try {
-    const p = await walkPath(from, to);
+    const p = await walkPath(from, to); // full geometry and time (the stored route is thinned)
     if (p.coords.length > 1) { coords = p.coords; seconds = p.s; }
-  } catch { /* straight line */ }
+  } catch { /* stored route or straight line */ }
   if (coords.length < 2) coords = [[from.lng, from.lat], [to.lng, to.lat]];
   const simS = Math.min(45, Math.max(12, seconds / SPEEDUP));
   const steps = Math.round(simS);

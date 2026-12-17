@@ -86,6 +86,14 @@ const TOOLS = [
   },
 ];
 
+/** Whoever has arrived, else whoever will arrive soonest (same rule as the app). */
+function bestResponder(rs) {
+  const arrived = rs.filter((r) => r.arrivedAt).sort((a, b) => Date.parse(a.arrivedAt) - Date.parse(b.arrivedAt));
+  if (arrived.length) return arrived[0];
+  const left = (r) => r.etaS - (Date.now() - Date.parse(r.acceptedAt)) / 1000;
+  return [...rs].sort((a, b) => left(a) - left(b))[0];
+}
+
 async function getIncident(id) {
   const r = await ddb.send(new GetCommand({ TableName: TABLE, Key: { PK: `INC#${id}`, SK: "META" } }));
   return r.Item;
@@ -292,7 +300,13 @@ class SonicSession {
       this.flush();
       const inc = await getIncident(this.incidentId).catch(() => undefined);
       if (!inc || this.closed) return;
-      const r = inc.responders?.[0];
+      if (inc.status === "closed" || inc.closeRequestedAt) {
+        // Handed over: let the last words finish, then hang up.
+        if (!this.closingAt) this.closingAt = Date.now();
+        else if (Date.now() - this.closingAt > 6000) this.end();
+        return;
+      }
+      const r = bestResponder(inc.responders ?? []);
       const sig = `${inc.status}|${r?.volunteerId ?? ""}|${r?.arrivedAt ? 1 : 0}`;
       const first = this.lastStatus === undefined;
       if (sig === this.lastStatus) return;
@@ -332,6 +346,7 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 let active = 0;
+const perIncident = new Map();
 
 server.on("upgrade", async (req, socket, head) => {
   try {
@@ -341,8 +356,12 @@ server.on("upgrade", async (req, socket, head) => {
     const ok = verify(await secret(), url.searchParams.get("token"), incidentId);
     if (!ok) throw new Error("token");
     if (active >= 40) throw new Error("busy");
+    if ((perIncident.get(incidentId) ?? 0) >= 2) throw new Error("busy"); // a stale tab plus a reconnect, at most
+    const inc = await getIncident(incidentId).catch(() => undefined);
+    if (inc?.status === "closed" || inc?.closeRequestedAt) throw new Error("closed");
     wss.handleUpgrade(req, socket, head, (ws) => {
       active++;
+      perIncident.set(incidentId, (perIncident.get(incidentId) ?? 0) + 1);
       const s = new SonicSession(ws, incidentId, url.searchParams.get("lang"), url.searchParams.get("resume") === "1");
       ws.on("message", (data, isBinary) => {
         if (isBinary) s.audio(Buffer.from(data));
@@ -353,11 +372,17 @@ server.on("upgrade", async (req, socket, head) => {
           } catch { /* ignore */ }
         }
       });
-      ws.on("close", () => { active--; s.end(); });
+      ws.on("close", () => {
+        active--;
+        const n = (perIncident.get(incidentId) ?? 1) - 1;
+        if (n > 0) perIncident.set(incidentId, n); else perIncident.delete(incidentId);
+        s.end();
+      });
       s.start();
     });
   } catch (err) {
-    socket.write(`HTTP/1.1 ${String(err.message) === "busy" ? 503 : 401} Unauthorized\r\n\r\n`);
+    const code = { busy: "503 Busy", closed: "410 Gone" }[String(err.message)] ?? "401 Unauthorized";
+    socket.write(`HTTP/1.1 ${code}\r\n\r\n`);
     socket.destroy();
   }
 });

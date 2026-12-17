@@ -12,12 +12,14 @@ export const places = new GeoPlacesClient({});
 export const lambda = new LambdaClient({});
 export const metrics = new Metrics({ namespace: "ChaarMinute", serviceName: "chaar-minute" });
 
-export async function startDispatch(incidentId: string) {
+/** Demo incidents give up waiting for the bystander to close after 15 min,
+ *  real ones after an hour. */
+export async function startDispatch(incidentId: string, demo: boolean) {
   const r = await sfn.send(
     new StartExecutionCommand({
       stateMachineArn: process.env.STATE_MACHINE_ARN!,
       name: `inc-${incidentId}`,
-      input: JSON.stringify({ incidentId }),
+      input: JSON.stringify({ incidentId, limits: { closeS: demo ? 900 : 3600 } }),
     }),
   );
   return r.executionArn!;

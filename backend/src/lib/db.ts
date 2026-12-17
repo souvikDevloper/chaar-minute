@@ -7,6 +7,7 @@
 //   Policy log  PK=POLICY        SK=<iso>#<rand>   (ttl 7 days)
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
+  BatchGetCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -38,6 +39,8 @@ export interface Volunteer {
   practiceBest?: number;
   isBot?: boolean;
   demoIncidentId?: string;
+  dutyUntil?: string;
+  lastSeenAt?: string;
   GSI1PK?: string;
   GSI1SK?: string;
   createdAt: string;
@@ -56,10 +59,15 @@ export interface Incident {
   place?: string;
   lang: "hi" | "en";
   demo: boolean;
+  drill?: boolean;
+  drillVolunteerId?: string;
+  drillFrom?: Point;
   createdAt: string;
   executionArn?: string;
+  closeRequestedAt?: string;
+  outcome?: string;
   patient?: { conscious?: boolean; breathing?: boolean; note?: string };
-  responders: { volunteerId: string; name: string; acceptedAt: string; etaS: number; arrivedAt?: string; role: "primary" | "backup" }[];
+  responders: { volunteerId: string; name: string; acceptedAt: string; etaS: number; arrivedAt?: string; role: "primary" | "backup"; route?: [number, number][] }[];
   firstCompressionAt?: string;
   firstCompressionBy?: string;
   closedAt?: string;
@@ -136,6 +144,18 @@ export async function getVolunteer(id: string): Promise<Volunteer | undefined> {
 
 export async function putVolunteer(v: Volunteer) {
   await ddb.send(new PutCommand({ TableName: TABLE, Item: v }));
+}
+
+/** Read volunteers by id with a strongly consistent read. The on-duty index
+ *  (GSI1) is eventually consistent: under load a volunteer written a second
+ *  ago may not be in it yet, so a demo's own simulated volunteers are read
+ *  this way instead of trusting the index. */
+export async function volunteersById(ids: string[]): Promise<Volunteer[]> {
+  if (!ids.length) return [];
+  const r = await ddb.send(new BatchGetCommand({
+    RequestItems: { [TABLE]: { Keys: ids.map((id) => ({ PK: `VOL#${id}`, SK: "PROFILE" })), ConsistentRead: true } },
+  }));
+  return (r.Responses?.[TABLE] ?? []) as Volunteer[];
 }
 
 export async function volunteersInCells(cells: string[]): Promise<Volunteer[]> {
@@ -245,4 +265,18 @@ export async function queryPK(pk: string, limit = 200, forward = false) {
     }),
   );
   return r.Items ?? [];
+}
+
+/** Fixed-window counter for rate limits (one item per key per window, expires itself). */
+export async function countHit(key: string, windowS: number): Promise<number> {
+  const bucket = Math.floor(Date.now() / 1000 / windowS);
+  const r = await ddb.send(new UpdateCommand({
+    TableName: TABLE,
+    Key: { PK: `RATE#${key}`, SK: String(bucket) },
+    UpdateExpression: "ADD c :one SET #t = if_not_exists(#t, :ttl)",
+    ExpressionAttributeNames: { "#t": "ttl" },
+    ExpressionAttributeValues: { ":one": 1, ":ttl": (bucket + 2) * windowS },
+    ReturnValues: "UPDATED_NEW",
+  }));
+  return Number(r.Attributes?.c ?? 1);
 }
