@@ -2,7 +2,10 @@
 // walk there with live location, then do CPR with the same rhythm coach.
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, config, type Point } from "../lib/api";
+import { api, config, type Point, type IncidentView } from "../lib/api";
+import { unlockAudio } from "../lib/audio";
+import { holdWakeLock } from "../lib/wakelock";
+import type { Lang } from "../lib/i18n";
 import { signIn, signUp, signOut, onAuth, signedInEmail } from "../lib/auth";
 import { connectLive, type Live } from "../lib/live";
 import { Nav, Toast, useToast } from "../components/Nav";
@@ -10,9 +13,35 @@ import { Walk, Bell, Sun, Badge, Pin, Heart, Arrow } from "../components/Icons";
 import { MapView } from "../components/MapView";
 import { Rhythm } from "../components/Rhythm";
 
-interface Me { volunteerId: string; name: string; onDuty: boolean; base?: Point; baseLabel?: string; certified: boolean; certificate?: { status: string; extracted?: Record<string, string> }; morningReminder?: boolean; practiceBest?: number; pushEnabled: boolean }
+interface Me { volunteerId: string; name: string; onDuty: boolean; dutyUntil?: string; base?: Point; baseLabel?: string; certified: boolean; certificate?: { status: string; extracted?: Record<string, string> }; morningReminder?: boolean; practiceBest?: number; pushEnabled: boolean }
 interface Offer { incidentId: string; etaS: number; distanceM: number; place?: string; expiresInS: number }
-interface Mission { incidentId: string; location: Point; place?: string; role: string }
+interface Mission { incidentId: string; location: Point; place?: string; role: string; route?: [number, number][] }
+
+/** A mission survives a reload or a locked phone: it lives in localStorage
+ *  until the volunteer finishes it or the incident closes. */
+const missionStore = {
+  save(m: Mission) { localStorage.setItem("cm-mission", JSON.stringify({ m, at: Date.now() })); },
+  load(): Mission | undefined {
+    try { const v = JSON.parse(localStorage.getItem("cm-mission") ?? "null"); return v && Date.now() - v.at < 2 * 3600_000 ? v.m : undefined; } catch { return undefined; }
+  },
+  clear() { localStorage.removeItem("cm-mission"); },
+};
+
+const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const standalone = () => window.matchMedia("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+
+/** Where am I, fast: a recent fix if there is one, never more than ~2 s. */
+function quickPosition(): Promise<Point | undefined> {
+  return new Promise((res) => {
+    const t = setTimeout(() => res(undefined), 2000);
+    navigator.geolocation.getCurrentPosition(
+      (p) => { clearTimeout(t); res({ lat: p.coords.latitude, lng: p.coords.longitude }); },
+      () => { clearTimeout(t); res(undefined); },
+      { enableHighAccuracy: false, maximumAge: 120_000, timeout: 2000 },
+    );
+  });
+}
 
 export default function Volunteer() {
   const [email, setEmail] = useState(signedInEmail());
@@ -93,19 +122,41 @@ function AuthForm({ toast }: { toast: (s: string) => void }) {
 function Dashboard({ toast }: { toast: (s: string) => void }) {
   const [me, setMe] = useState<Me>();
   const [offer, setOffer] = useState<Offer>();
-  const [mission, setMission] = useState<Mission>();
+  const [mission, setMissionState] = useState<Mission>();
+  const [drillUntil, setDrillUntil] = useState(0);
+  const setMission = (m?: Mission) => { if (m) missionStore.save(m); else missionStore.clear(); setMissionState(m); };
   const [busy, setBusy] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = () => api<Me>("/me").then(setMe).catch((e) => toast(e.message));
-  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Offers arrive by Web Push; while this page is open we also poll so nothing is missed.
   useEffect(() => {
-    if (!me?.onDuty || mission) return;
-    const iv = window.setInterval(() => api<{ offer: Offer | null }>("/me/offer").then((r) => setOffer(r.offer ?? undefined)).catch(() => undefined), 3000);
+    load();
+    // Back after a reload mid-mission? Resume it if the incident is still open.
+    const saved = missionStore.load();
+    if (saved) api<IncidentView>(`/incidents/${saved.incidentId}`).then((v) => (v.status === "closed" ? missionStore.clear() : setMissionState(saved))).catch(() => missionStore.clear());
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Offers arrive by Web Push; while this page is open we also poll (which also
+  // tells the server this phone can be reached right now). Opened from a push?
+  // Check at once rather than after the first interval.
+  const polling = !mission && (!!me?.onDuty || drillUntil > Date.now());
+  useEffect(() => {
+    if (!polling) return;
+    const check = () => api<{ offer: Offer | null }>("/me/offer").then((r) => setOffer(r.offer ?? undefined)).catch(() => undefined);
+    check();
+    const iv = window.setInterval(check, 2500);
     return () => clearInterval(iv);
-  }, [me?.onDuty, mission]);
+  }, [polling]);
+
+  async function startDrill() {
+    setBusy("drill");
+    try {
+      const at = await quickPosition();
+      await api("/me/drill", { body: { ...(at ?? {}), lang: (localStorage.getItem("cm-lang") as Lang) ?? "hi" } });
+      setDrillUntil(Date.now() + 3 * 60_000);
+      toast("Test emergency started about 250 m away. Your alert is coming.");
+    } catch (e) { toast((e as Error).message); } finally { setBusy(""); }
+  }
 
   async function update(patch: Record<string, unknown>, label: string) {
     setBusy(label);
@@ -122,6 +173,10 @@ function Dashboard({ toast }: { toast: (s: string) => void }) {
   }
 
   async function enablePush() {
+    if (!pushSupported()) {
+      toast(isIos() && !standalone() ? "On iPhone: tap Share, then Add to Home Screen, and open Chaar Minute from there." : "This browser can't receive alerts. Try Chrome.");
+      return;
+    }
     setBusy("push");
     try {
       const c = await config();
@@ -155,13 +210,16 @@ function Dashboard({ toast }: { toast: (s: string) => void }) {
     if (!offer) return;
     const o = offer;
     setOffer(undefined);
+    unlockAudio(); // the beat may be needed on arrival
     try {
-      const r = await api<{ role: string; location: Point; place?: string }>(`/incidents/${o.incidentId}/respond`, { body: { decision } });
-      if (decision === "accept") setMission({ incidentId: o.incidentId, location: r.location, place: r.place, role: r.role });
+      // Where the volunteer actually is, so Amazon Location can draw their walking route.
+      const at = decision === "accept" ? await quickPosition() : undefined;
+      const r = await api<{ role: string; location: Point; place?: string; route?: [number, number][] }>(`/incidents/${o.incidentId}/respond`, { body: { decision, ...(at ?? {}) } });
+      if (decision === "accept") setMission({ incidentId: o.incidentId, location: r.location, place: r.place, role: r.role, route: r.route });
     } catch (e) { toast((e as Error).message); }
   }
 
-  if (mission) return <MissionView m={mission} me={me!} done={() => setMission(undefined)} toast={toast} />;
+  if (mission && me) return <MissionView m={mission} me={me} done={() => setMission(undefined)} toast={toast} />;
   if (!me) return <div className="muted">Loading…</div>;
 
   const certStatus = me.certificate?.status ?? "none";
@@ -180,11 +238,25 @@ function Dashboard({ toast }: { toast: (s: string) => void }) {
           <div className={`duty-dot ${me.onDuty ? "on" : ""}`} />
           <div className="grow">
             <div style={{ fontWeight: 800, fontSize: 22, letterSpacing: "-0.02em" }}>{me.onDuty ? "On duty" : "Off duty"}</div>
-            <div className="small muted">{me.onDuty ? "You can be alerted for emergencies within a 2 km walk of your base." : "Go on duty when you're home and free."}</div>
+            <div className="small muted">{me.onDuty ? `Alerts within a 2 km walk of your base${me.dutyUntil ? `, until ${new Date(me.dutyUntil).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}.` : "Go on duty when you're home and free. Duty lasts 12 hours."}</div>
           </div>
           <button className={`switch ${me.onDuty ? "on" : ""}`} aria-label="duty" disabled={!!busy} onClick={() => update({ onDuty: !me.onDuty }, "duty")} />
         </div>
-        {me.onDuty && (!me.base || !me.pushEnabled) && <div className="small" style={{ color: "var(--amber)", marginTop: 10 }}>{!me.base ? "Set your base location below so you can be ranked." : "Turn on alerts below so we can reach you."}</div>}
+        {me.onDuty && (!me.base || !me.pushEnabled) && <div className="small" style={{ color: "var(--amber)", marginTop: 10 }}>{!me.base ? "Set your base location below so you can be ranked." : "Alerts are off: you'll only be asked while this page is open."}</div>}
+        {me.onDuty && me.dutyUntil && Date.parse(me.dutyUntil) - Date.now() < 3 * 3600_000 && <button className="btn sm" style={{ marginTop: 10 }} onClick={() => update({ onDuty: true }, "duty")}>Extend 12 hours</button>}
+      </div>
+
+      {isIos() && !standalone() && !me.pushEnabled && (
+        <div className="card pad-sm" style={{ borderColor: "rgba(108,178,255,.35)" }}>
+          <b>On iPhone, alerts need one step</b>
+          <div className="small muted" style={{ marginTop: 4, lineHeight: 1.55 }}>Tap <b>Share</b>, then <b>Add to Home Screen</b>, and open Chaar Minute from your home screen. Then turn on alerts below. Until then you'll only be asked while this page is open.</div>
+        </div>
+      )}
+
+      <div className="card row">
+        <span className="ico"><Walk /></span>
+        <div className="grow"><div style={{ fontWeight: 700 }}>Try a test alert</div><div className="small muted">A practice emergency about 250 m from you, with simulated neighbours. You get the real alert, route and coach. Nobody else is alerted.</div></div>
+        <button className="btn" onClick={startDrill} disabled={!!busy}>{busy === "drill" ? "…" : drillUntil > Date.now() ? "Waiting…" : "Start"}</button>
       </div>
 
       <div className="card col" style={{ gap: 10 }}>
@@ -249,49 +321,102 @@ function OfferSheet({ o, respond }: { o: Offer; respond: (d: "accept" | "decline
 }
 
 function MissionView({ m, me, done, toast }: { m: Mission; me: Me; done: () => void; toast: (s: string) => void }) {
-  const [here, setHere] = useState<Point>();
+  const [here, setHere] = useState<{ at: Point; acc: number }>();
   const [arrived, setArrived] = useState(false);
   const [cpr, setCpr] = useState(false);
+  const [over, setOver] = useState(false);
+  const [scene, setScene] = useState<{ patient?: string; bystanderRate?: number; cprSince?: number; others: string[] }>({ others: [] });
   const live = useRef<Live | undefined>(undefined);
+  const arriving = useRef(false);
+  const lang = ((localStorage.getItem("cm-lang") as Lang) ?? "hi");
+
   useEffect(() => {
-    live.current = connectLive(m.incidentId, undefined, {});
+    const release = holdWakeLock();
+    // What is happening at the patient's side, so the volunteer walks in prepared.
+    const sync = () => api<IncidentView>(`/incidents/${m.incidentId}`).then((v) => {
+      if (v.status === "closed") setOver(true);
+      const p = v.patient;
+      setScene((s) => ({
+        ...s,
+        patient: p ? `${p.conscious === false ? "Unresponsive" : p.conscious ? "Responsive" : "Unknown"}, ${p.breathing === false ? "not breathing normally" : p.breathing ? "breathing" : "breathing unknown"}` : undefined,
+        cprSince: v.firstCompressionAt ? Date.parse(v.firstCompressionAt) : undefined,
+        others: v.responders.filter((r) => r.volunteerId !== me.volunteerId).map((r) => `${r.name.replace(" (sim)", "")}${r.arrivedAt ? " (there)" : ""}`),
+      }));
+    }).catch(() => undefined);
+    sync();
+    const iv = window.setInterval(sync, 6000);
+    live.current = connectLive(m.incidentId, undefined, {
+      event: (e) => { if (e.type === "closed" || e.type === "close_requested") setOver(true); else sync(); },
+      cpr: (c) => { if (c.by === "bystander") setScene((s) => ({ ...s, bystanderRate: c.rate })); },
+    });
     const w = navigator.geolocation.watchPosition(
       (p) => {
         const at = { lat: p.coords.latitude, lng: p.coords.longitude };
-        setHere(at);
+        setHere({ at, acc: p.coords.accuracy });
         const d = dist(at, m.location);
         live.current?.publishPos({ name: me.name, lat: at.lat, lng: at.lng, etaS: Math.round(d / 1.3), at: new Date().toISOString() });
       },
       () => undefined,
       { enableHighAccuracy: true, maximumAge: 2000 },
     );
-    return () => { navigator.geolocation.clearWatch(w); live.current?.close(); };
-  }, [m, me.name]);
+    return () => { release(); clearInterval(iv); navigator.geolocation.clearWatch(w); live.current?.close(); };
+  }, [m, me.name, me.volunteerId]);
 
   async function markArrived() {
-    try { await api(`/incidents/${m.incidentId}/arrived`, { body: {} }); setArrived(true); setCpr(true); } catch (e) { toast((e as Error).message); }
+    if (arriving.current) return;
+    arriving.current = true;
+    try { await api(`/incidents/${m.incidentId}/arrived`, { body: {} }); setArrived(true); } catch (e) { arriving.current = false; toast((e as Error).message); }
   }
 
-  const left = here ? dist(here, m.location) : undefined;
-  const markers = [{ id: "p", at: m.location, kind: "patient" as const }, ...(here ? [{ id: "me", at: here, kind: "vol" as const, state: "going", label: "You" }] : [])];
+  const left = here ? dist(here.at, m.location) : undefined;
+  // Within 35 m with a good fix counts as arrived: hands are busy, nobody should have to tap.
+  useEffect(() => {
+    if (!arrived && !over && left !== undefined && here && left < 35 && here.acc < 40) { markArrived(); toast("You're there. Marked as arrived."); }
+  }, [left]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const route = (m.route ?? []).map(([lng, lat]) => ({ lat, lng }));
+  const markers = [{ id: "p", at: m.location, kind: "patient" as const }, ...(here ? [{ id: "me", at: here.at, kind: "vol" as const, state: "going", label: "You" }] : [])];
+  const cprFor = scene.cprSince ? Math.round((Date.now() - scene.cprSince) / 1000) : undefined;
+
+  if (over && !cpr) {
+    return (
+      <div className="col" style={{ gap: 14 }}>
+        <div className="card ring-green col" style={{ gap: 8 }}>
+          <div className="tiny" style={{ color: "var(--green)" }}>Handed over</div>
+          <div style={{ fontSize: 26, fontWeight: 800, letterSpacing: "-0.02em" }}>The patient is with the ambulance team.</div>
+          <div className="muted">Thank you for going. You can stand down.</div>
+        </div>
+        <button className="btn block" onClick={done}>Back to duty</button>
+      </div>
+    );
+  }
+
   return (
     <div className="col" style={{ gap: 12 }}>
-      <div className="row"><span className="pill green"><span className="livedot" /> {m.role === "primary" ? "You're the responder" : "You're backup"}</span><span className="grow" />{left !== undefined && <span className="mono" style={{ fontWeight: 800, fontSize: 22 }}>{Math.round(left)} m</span>}</div>
-      <div style={{ height: "50svh", borderRadius: 22, overflow: "hidden", border: "1px solid var(--line)" }}><MapView center={m.location} markers={markers} fit zoom={16} /></div>
-      <div className="muted">{m.place}</div>
-      <a className="btn block" href={`https://www.google.com/maps/dir/?api=1&destination=${m.location.lat},${m.location.lng}&travelmode=walking`} target="_blank" rel="noreferrer">Open walking directions</a>
-      {!arrived ? <button className="btn green lg block" onClick={markArrived}>I've arrived</button> : <button className="btn block" onClick={done}>Done</button>}
+      <div className="row"><span className="pill green"><span className="livedot" /> {m.role === "primary" ? "You're the responder" : "You're backup"}</span><span className="grow" />{left !== undefined && !arrived && <span className="mono" style={{ fontWeight: 800, fontSize: 22 }}>{Math.round(left)} m</span>}</div>
+      <div className="card pad-sm col" style={{ gap: 4 }} aria-live="polite">
+        <div className="tiny muted">At the scene</div>
+        <div style={{ fontWeight: 700 }}>{scene.patient ?? "Waiting for the bystander's answers"}</div>
+        <div className="small soft">{cprFor !== undefined ? `Bystander has been doing CPR for ${Math.floor(cprFor / 60)}:${String(cprFor % 60).padStart(2, "0")}${scene.bystanderRate ? ` · ${scene.bystanderRate}/min` : ""}` : "Compressions not started yet"}{scene.others.length ? ` · Also coming: ${scene.others.join(", ")}` : ""}</div>
+      </div>
+      <div style={{ height: "46svh", borderRadius: 22, overflow: "hidden", border: "1px solid var(--line)" }}><MapView center={m.location} markers={markers} route={route} fit zoom={16} /></div>
+      <div className="muted">{m.place}{route.length ? " · walking route by Amazon Location" : ""}</div>
+      <a className="btn block" href={`https://www.google.com/maps/dir/?api=1&destination=${m.location.lat},${m.location.lng}&travelmode=walking`} target="_blank" rel="noreferrer">Open in Google Maps</a>
+      {!arrived ? <button className="btn green lg block" onClick={markArrived}>I've arrived</button> : !cpr && <button className="btn primary lg block" onClick={() => { unlockAudio(); setCpr(true); }}>Take over compressions</button>}
+      {arrived && !cpr && <button className="btn block" onClick={() => { setMission(); done(); }}>Done</button>}
       {cpr && (
         <Rhythm
-          lang="en"
+          lang={lang}
           onFirst={() => api(`/incidents/${m.incidentId}/events`, { body: { type: "cpr_started" } }).catch(() => undefined)}
           onTick={(rate) => rate && live.current?.publishCpr({ by: me.name, rate, at: new Date().toISOString() })}
           onSwap={(s) => api(`/incidents/${m.incidentId}/events`, { body: { type: "cpr_switch", data: { switches: s.switches } } }).catch(() => undefined)}
-          onEnd={async (stats) => { setCpr(false); await api(`/incidents/${m.incidentId}/close`, { body: { outcome: "handed_to_ambulance", cprStats: stats } }).catch(() => undefined); done(); }}
+          onEnd={async (stats) => { setCpr(false); await api(`/incidents/${m.incidentId}/close`, { body: { outcome: "handed_to_ambulance", cprStats: stats } }).catch(() => undefined); setOver(true); }}
         />
       )}
     </div>
   );
+
+  function setMission() { missionStore.clear(); }
 }
 
 function dist(a: Point, b: Point) {

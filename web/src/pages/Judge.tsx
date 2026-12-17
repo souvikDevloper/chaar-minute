@@ -2,6 +2,7 @@
 // real AWS pipeline; only the volunteers are simulated (and labelled so).
 import { useEffect, useState } from "react";
 import { api, type NewIncident, type IncidentView } from "../lib/api";
+import { unlockAudio } from "../lib/audio";
 import type { Lang } from "../lib/i18n";
 import { Nav, Toast, useToast } from "../components/Nav";
 import { Emergency } from "../components/Emergency";
@@ -34,6 +35,7 @@ export default function Judge() {
   }, [inc]);
 
   async function start(here: boolean) {
+    unlockAudio(); // inside the tap, so the coach can speak on iPhone
     setBusy(true);
     try {
       let at: { lat: number; lng: number } | undefined;

@@ -11,7 +11,15 @@ export interface Config {
 }
 
 export interface Point { lat: number; lng: number }
-export interface Responder { volunteerId: string; name: string; acceptedAt: string; etaS: number; arrivedAt?: string; role: "primary" | "backup" }
+export interface Responder { volunteerId: string; name: string; acceptedAt: string; etaS: number; arrivedAt?: string; role: "primary" | "backup"; route?: [number, number][] }
+
+/** Whoever has arrived, else whoever will arrive soonest (same rule as the server). */
+export function bestResponder(rs: Responder[], nowMs = Date.now()): Responder | undefined {
+  const arrived = rs.filter((r) => r.arrivedAt).sort((a, b) => Date.parse(a.arrivedAt!) - Date.parse(b.arrivedAt!));
+  if (arrived.length) return arrived[0];
+  const left = (r: Responder) => r.etaS - (nowMs - Date.parse(r.acceptedAt)) / 1000;
+  return [...rs].sort((a, b) => left(a) - left(b))[0];
+}
 export interface IncidentEvent { type: string; at: string; [k: string]: unknown }
 export interface CprStats { durationS: number; compressions: number; medianRate: number; inBandPct: number; handsOffS: number; switches: number }
 export interface IncidentView {
@@ -46,8 +54,9 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   }
   const r = await fetch(`/api${path}`, { method: init.method ?? (init.body !== undefined ? "POST" : "GET"), headers, body: init.body !== undefined ? JSON.stringify(init.body) : undefined });
   const text = await r.text();
-  const data = text ? JSON.parse(text) : {};
-  if (!r.ok) throw new ApiError(r.status, data.message ?? `HTTP ${r.status}`);
+  let data: Record<string, unknown> = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { /* an HTML error page from the edge */ }
+  if (!r.ok) throw new ApiError(r.status, String(data.error ?? data.message ?? `Server error (${r.status})`));
   return data as T;
 }
 

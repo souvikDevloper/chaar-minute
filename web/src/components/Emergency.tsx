@@ -4,10 +4,10 @@
 //   body    — the one thing to do now (check → compressions → handover)
 //   dock    — the live voice coach with captions (falls back to recorded clips)
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type IncidentView, type NewIncident, type Point, type CprStats } from "../lib/api";
+import { api, bestResponder, type IncidentView, type NewIncident, type Point, type CprStats } from "../lib/api";
 import { connectLive, type Live } from "../lib/live";
 import { VoiceCoach } from "../lib/voice";
-import { playClip } from "../lib/rhythm";
+import { playClip, unlockAudio } from "../lib/audio";
 import { holdWakeLock } from "../lib/wakelock";
 import { t, type Lang } from "../lib/i18n";
 import { MapView, type Mk } from "./MapView";
@@ -23,8 +23,9 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
   const [conscious, setConscious] = useState<boolean>();
   const [breathing, setBreathing] = useState<boolean>();
   const [called, setCalled] = useState(false);
-  const [pos, setPos] = useState<{ name: string; at: Point; etaS?: number }>();
-  const [trail, setTrail] = useState<Point[]>([]);
+  // Live positions and trails per responder: a primary and a backup can both be walking.
+  const [pos, setPos] = useState<Record<string, { at: Point; etaS?: number }>>({});
+  const [trails, setTrails] = useState<Record<string, Point[]>>({});
   const [voice, setVoice] = useState<VoiceState>("off");
   const [coachLine, setCoachLine] = useState("");
   const [userLine, setUserLine] = useState("");
@@ -53,8 +54,8 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
       event: () => refresh(),
       pos: (p) => {
         const at = { lat: p.lat, lng: p.lng };
-        setPos({ name: p.name, at, etaS: p.etaS });
-        setTrail((tr) => [...tr.slice(-400), at]);
+        setPos((m) => ({ ...m, [p.name]: { at, etaS: p.etaS } }));
+        setTrails((m) => ({ ...m, [p.name]: [...(m[p.name] ?? []).slice(-400), at] }));
       },
     });
     startVoice(false);
@@ -130,17 +131,18 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
     if (demo) onToast(lang === "hi" ? "डेमो: यहाँ 108 डायल होता" : "Demo: this would dial 108");
   }
 
-  const r = view?.responders?.[0];
+  const r = bestResponder(view?.responders ?? [], now);
   const elapsedAcc = r ? (now - Date.parse(r.acceptedAt)) / 1000 : 0;
-  const eta = pos?.etaS ?? (r ? Math.max(0, r.etaS - elapsedAcc) : undefined);
+  const eta = (r && pos[r.name]?.etaS) ?? (r ? Math.max(0, r.etaS - elapsedAcc) : undefined);
   const etaFrac = r && eta !== undefined && r.etaS ? Math.min(1, Math.max(0, 1 - eta / r.etaS)) : 0;
   const offered = (view?.events ?? []).filter((e) => e.type === "offered").reduce((n, e) => n + ((e.to as unknown[])?.length ?? 0), 0);
   const center = view?.location ?? inc.location ?? { lat: 22.555, lng: 88.348 };
   const markers: Mk[] = useMemo(() => {
     const m: Mk[] = [{ id: "p", at: center, kind: "patient" }];
-    if (pos) m.push({ id: "r", at: pos.at, kind: "vol", state: "going", label: pos.name.replace(" (sim)", "") });
+    for (const [name, p] of Object.entries(pos)) m.push({ id: `r-${name}`, at: p.at, kind: "vol", state: "going", label: name.replace(" (sim)", "") });
     return m;
   }, [center, pos]);
+  const route = useMemo(() => (r?.route ?? []).map(([lng, lat]) => ({ lat, lng })), [r?.route]);
   const needCpr = conscious === false || breathing === false;
   const helperName = r?.name.replace(" (sim)", "");
   const sosSecs = view ? (now - Date.parse(view.createdAt)) / 1000 : 0;
@@ -157,7 +159,7 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
           </div>
         </div>
 
-        <div className={`resp glass ${r ? "ring-green" : ""}`}>
+        <div className={`resp glass ${r ? "ring-green" : ""}`} aria-live="polite">
           {view?.status === "no_volunteers" ? (
             <div className="grow" lang={lang}><b>{t("noVol", lang)}</b></div>
           ) : r ? (
@@ -168,7 +170,7 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
               </div>
               <div className="grow">
                 <div style={{ fontWeight: 800, fontSize: 17 }} lang={lang}>{helperName} {r.arrivedAt ? t("arrivedBanner", lang) : t("coming", lang)}</div>
-                <div className="small muted">CPR-trained neighbour · <Walk size={13} /> {lang === "hi" ? "पैदल" : "on foot"}{view!.responders.length > 1 ? ` · +${view!.responders.length - 1} backup` : ""}</div>
+                <div className="small muted" lang={lang}>{lang === "hi" ? "CPR-प्रशिक्षित पड़ोसी" : "CPR-trained neighbour"} · <Walk size={13} /> {lang === "hi" ? "पैदल" : "on foot"}{view!.responders.length > 1 ? (lang === "hi" ? ` · +${view!.responders.length - 1} और` : ` · +${view!.responders.length - 1} more`) : ""}</div>
               </div>
               {r.arrivedAt ? <span className="pill green"><Check size={14} /> {lang === "hi" ? "यहाँ" : "Here"}</span> : eta !== undefined && <div className="eta mono">{clock(eta)}<small>ETA</small></div>}
             </>
@@ -218,6 +220,17 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
           </a>
         )}
 
+        {step === "check" && (
+          <div className="card pad-sm addr">
+            <div className="tiny muted" lang={lang}>{lang === "hi" ? "108 को यह पता बताइए" : "Tell 108 this address"}</div>
+            <div className="addr-line" lang={lang}>{view?.place ?? inc.place ?? (lang === "hi" ? "पता ढूँढ रहे हैं…" : "Finding the address…")}</div>
+            <div className="row between" style={{ marginTop: 6 }}>
+              <span className="mono small dim">{center.lat.toFixed(5)}, {center.lng.toFixed(5)}</span>
+              <button className="btn sm" onClick={() => shareLocation(center, view?.place ?? inc.place, lang, onToast)}>{lang === "hi" ? "लोकेशन भेजें" : "Share location"}</button>
+            </div>
+          </div>
+        )}
+
         {step === "check" && (needCpr || (conscious && breathing)) && (
           <div className="card step-card ring-red">
             <div className="tiny" style={{ color: "var(--red2)" }}>{lang === "hi" ? "चरण 2 · छाती दबाएँ" : "Step 2 · Compressions"}</div>
@@ -230,7 +243,7 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
           <button className="btn ghost sm" style={{ alignSelf: "center" }} onClick={() => setStep("cpr")} lang={lang}>{lang === "hi" ? "सीधे दबाना शुरू करें →" : "Skip to compressions →"}</button>
         )}
 
-        <div className="minimap"><MapView center={center} markers={markers} trail={trail} fit zoom={15.5} interactive={false} /></div>
+        <div className="minimap"><MapView center={center} markers={markers} trail={r ? trails[r.name] : undefined} route={route} fit zoom={15.5} interactive={false} /></div>
 
         {step === "done" && (
           <div className="col">
@@ -256,6 +269,7 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
         <div className="dock">
           <div className="dock-in glass">
             <button className={`orb ${voice === "live" && !muted ? "" : "off"} ${speaking ? "talk" : ""}`} aria-label={muted ? "Unmute" : "Mute"} onClick={() => {
+              unlockAudio();
               if (voice === "denied" || voice === "error" || voice === "ended" || voice === "off") { retries.current = 0; startVoice(false); return; }
               const m = !muted; setMuted(m); coach.current?.setMuted(m);
             }}>
@@ -265,7 +279,7 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
               <div className="who" style={{ color: voice === "live" ? "var(--green)" : "var(--muted)" }}>
                 {voice === "live" ? (speaking ? (lang === "hi" ? "कोच बोल रहा है" : "Coach speaking") : muted ? "Muted" : t("coachLive", lang)) : voice === "connecting" ? "Connecting…" : clipsMode ? (lang === "hi" ? "रिकॉर्ड किए निर्देश" : "Recorded coaching") : (lang === "hi" ? "कोच जोड़ने के लिए टैप करें" : "Tap to connect the coach")}
               </div>
-              <div className="cap" lang={lang}>{coachLine || (userLine ? `“${userLine}”` : voice === "live" ? "…" : t("step0", lang))}</div>
+              <div className="cap" lang={lang} aria-live="polite">{coachLine || (userLine ? `“${userLine}”` : voice === "live" ? "…" : t("step0", lang))}</div>
             </div>
           </div>
         </div>
@@ -289,6 +303,16 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
       )}
     </div>
   );
+}
+
+/** Send the patient's location to family or a neighbour (WhatsApp, SMS...). */
+async function shareLocation(p: Point, place: string | undefined, lang: Lang, toast: (s: string) => void) {
+  const url = `https://maps.google.com/?q=${p.lat.toFixed(6)},${p.lng.toFixed(6)}`;
+  const text = lang === "hi" ? `इमरजेंसी: कोई बेहोश है, CPR चल रहा है। ${place ?? ""}` : `Emergency: someone collapsed, CPR in progress. ${place ?? ""}`;
+  try {
+    if (navigator.share) await navigator.share({ title: "Chaar Minute", text, url });
+    else { await navigator.clipboard.writeText(`${text} ${url}`); toast(lang === "hi" ? "लोकेशन कॉपी हो गई" : "Location copied"); }
+  } catch { /* the share sheet was closed */ }
 }
 
 function clock(s: number) {

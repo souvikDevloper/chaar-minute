@@ -1,3 +1,4 @@
+import { audioCtx } from "./audio";
 // The beat: a WebAudio click at 110/min (middle of the 100–120 guideline band)
 // plus a vibration pulse, scheduled ahead on the audio clock so it never drifts.
 export class Metronome {
@@ -12,8 +13,8 @@ export class Metronome {
 
   start() {
     if (this.timer) return;
-    this.ctx ??= new AudioContext();
-    this.ctx.resume();
+    this.ctx = audioCtx();
+    this.ctx.resume().catch(() => undefined);
     this.next = this.ctx.currentTime + 0.1;
     const tick = () => {
       const ctx = this.ctx!;
@@ -64,10 +65,5 @@ export async function motionPermission(): Promise<boolean> {
   return true;
 }
 
-/** Play a recorded coaching line (offline fallback when the live coach is unavailable). */
-let clip: HTMLAudioElement | undefined;
-export function playClip(name: string, lang: "hi" | "en") {
-  clip?.pause();
-  clip = new Audio(`/audio/${lang}/${name}.mp3`);
-  clip.play().catch(() => undefined);
-}
+/** Recorded coaching lines now play through the shared Web Audio context. */
+export { playClip } from "./audio";

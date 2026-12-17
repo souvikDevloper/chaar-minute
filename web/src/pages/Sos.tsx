@@ -1,6 +1,8 @@
 // The panic screen: one button. Tap → GPS → incident → dispatch + voice coach.
-import { lazy, Suspense, useEffect, useState } from "react";
-import { api, session, type NewIncident } from "../lib/api";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { api, session, ApiError, type NewIncident } from "../lib/api";
+import { unlockAudio, preloadClips } from "../lib/audio";
+import { LocalCoach } from "../components/LocalCoach";
 import { t, type Lang } from "../lib/i18n";
 import { Toast, useToast, Brand } from "../components/Nav";
 import { Phone } from "../components/Icons";
@@ -15,27 +17,55 @@ export default function Sos() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [toast, setToast] = useToast();
+  const [local, setLocal] = useState<"offline" | "location" | "server">();
+  const fix = useRef<GeolocationPosition | undefined>(undefined);
+
+  // Seconds matter: if location is already allowed, start the GPS now so the
+  // tap does not wait for a cold fix.
+  useEffect(() => {
+    let w: number | undefined;
+    navigator.permissions?.query({ name: "geolocation" as PermissionName }).then((p) => {
+      if (p.state === "granted") w = navigator.geolocation.watchPosition((pos) => { fix.current = pos; }, () => undefined, { enableHighAccuracy: true, maximumAge: 10_000 });
+    }).catch(() => undefined);
+    preloadClips(lang, ["safe", "check", "call108", "hands", "push", "keepgoing"]);
+    return () => { if (w !== undefined) navigator.geolocation.clearWatch(w); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { localStorage.setItem("cm-lang", lang); document.documentElement.lang = lang; }, [lang]);
   useEffect(() => { preload(); }, []);
 
+  async function position(): Promise<GeolocationPosition> {
+    const f = fix.current;
+    if (f && Date.now() - f.timestamp < 60_000 && f.coords.accuracy < 150) return f;
+    const get = (high: boolean, timeout: number, maximumAge: number) =>
+      new Promise<GeolocationPosition>((res, rej) => navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: high, timeout, maximumAge }));
+    try { return await get(true, 8000, 30_000); } catch (e) {
+      if ((e as GeolocationPositionError).code === 1) throw e; // denied: asking again will not help
+      return get(false, 6000, 300_000); // indoors: a network fix is better than none
+    }
+  }
+
   async function go() {
+    unlockAudio(); // inside the tap: lets the coach and the beat make sound on iPhone
     setBusy(true);
     setErr("");
+    let p: GeolocationPosition;
+    try { p = await position(); } catch { setBusy(false); setLocal("location"); return; }
     try {
-      const p = await new Promise<GeolocationPosition>((res, rej) => navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 }));
       const n = await api<NewIncident>("/incidents", { body: { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy, lang }, auth: false });
       n.location = { lat: p.coords.latitude, lng: p.coords.longitude };
       session.save(n);
+      setLocal(undefined);
       setInc(n);
     } catch (e) {
-      const m = e instanceof GeolocationPositionError ? (lang === "hi" ? "लोकेशन नहीं मिली। लोकेशन चालू करें और 108 पर कॉल करें।" : "Couldn't get your location. Turn location on, and call 108.") : String((e as Error).message);
-      setErr(m);
+      if (e instanceof ApiError && e.status === 429) setErr(e.message);
+      else setLocal(navigator.onLine === false || !(e instanceof ApiError) ? "offline" : "server");
     } finally {
       setBusy(false);
     }
   }
 
+  if (local && !inc) return <LocalCoach lang={lang} reason={local} setLang={setLang} onRetry={go} />;
   if (inc) return <Suspense fallback={<div className="sos-screen muted">…</div>}><Emergency inc={inc} lang={lang} setLang={setLang} onToast={setToast} /><Toast msg={toast} /></Suspense>;
 
   return (

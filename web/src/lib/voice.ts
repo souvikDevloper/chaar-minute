@@ -1,3 +1,5 @@
+import { audioCtx, ensureRunning } from "./audio";
+
 // Voice coach client: streams the mic to the server (which bridges to Amazon
 // Nova 2 Sonic) and plays the coach's 24 kHz speech back, with barge-in.
 export interface VoiceHandlers {
@@ -16,6 +18,8 @@ export class VoiceCoach {
   private ctx?: AudioContext;
   private stream?: MediaStream;
   private node?: AudioWorkletNode;
+  private src?: MediaStreamAudioSourceNode;
+  private out?: GainNode;
   private playAt = 0;
   private sources = new Set<AudioBufferSourceNode>();
   private muted = false;
@@ -26,13 +30,15 @@ export class VoiceCoach {
 
   async start(incidentId: string, token: string, lang: "hi" | "en", resume = false) {
     this.h.state?.("connecting");
-    this.ctx = new AudioContext({ latencyHint: "interactive" });
-    await this.ctx.resume();
+    this.ctx = audioCtx(); // shared, unlocked by the tap that started the emergency
+    await ensureRunning();
+    this.out = this.ctx.createGain();
+    this.out.connect(this.ctx.destination);
     this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-    await this.ctx.audioWorklet.addModule("/worklets/mic.js");
-    const src = this.ctx.createMediaStreamSource(this.stream);
+    await this.ctx.audioWorklet.addModule("/worklets/mic.js"); // a no-op after the first time
+    this.src = this.ctx.createMediaStreamSource(this.stream);
     this.node = new AudioWorkletNode(this.ctx, "mic-16k");
-    src.connect(this.node);
+    this.src.connect(this.node);
     const proto = location.protocol === "https:" ? "wss" : "ws";
     this.ws = new WebSocket(`${proto}://${location.host}/voice?incident=${incidentId}&token=${encodeURIComponent(token)}&lang=${lang}${resume ? "&resume=1" : ""}`);
     this.ws.binaryType = "arraybuffer";
@@ -64,7 +70,7 @@ export class VoiceCoach {
     for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 0x8000;
     const s = this.ctx.createBufferSource();
     s.buffer = ab;
-    s.connect(this.ctx.destination);
+    s.connect(this.out ?? this.ctx.destination);
     const t = Math.max(this.ctx.currentTime + 0.03, this.playAt);
     s.start(t);
     this.playAt = t + ab.duration;
@@ -90,7 +96,9 @@ export class VoiceCoach {
     this.ws?.close();
     this.flush();
     this.stream?.getTracks().forEach((t) => t.stop());
+    this.src?.disconnect();
     this.node?.disconnect();
-    this.ctx?.close().catch(() => undefined);
+    this.out?.disconnect(); // the shared context stays open for the beat and clips
+    this.ws = undefined;
   }
 }
