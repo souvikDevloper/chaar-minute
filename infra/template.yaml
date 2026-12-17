@@ -1,0 +1,818 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Chaar Minute: finds the nearest CPR-trained neighbour by walking time and coaches
+  the bystander in Hindi until they arrive. CloudFront + S3 app, HTTP API + Lambda,
+  Step Functions dispatch with task tokens, Amazon Location, IoT Core live stream,
+  Cognito, Verified Permissions (Cedar), Bedrock Nova 2 Lite + Guardrails, Nova 2 Sonic
+  voice on ECS Fargate, Textract, EventBridge Scheduler, DynamoDB, CloudWatch.
+
+Parameters:
+  IotEndpoint:
+    Type: String
+    Description: "aws iot describe-endpoint --endpoint-type iot:Data-ATS"
+  NovaModel:
+    Type: String
+    Default: global.amazon.nova-2-lite-v1:0
+  SecretsParam:
+    Type: String
+    Default: /chaar-minute/secrets
+  VoiceImageUri:
+    Type: String
+    Default: ""
+    Description: ECR image for the Nova Sonic voice service (empty = no voice service yet)
+  OriginSecret:
+    Type: String
+    NoEcho: true
+    Default: change-me
+    Description: Header CloudFront sends to the voice load balancer so nobody can skip CloudFront
+  CloudFrontPrefixList:
+    Type: String
+    Default: pl-9aa247f3
+
+Conditions:
+  HasVoice: !Not [!Equals [!Ref VoiceImageUri, ""]]
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    MemorySize: 512
+    Timeout: 15
+    Tracing: Active
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref Table
+        SECRETS_PARAM: !Ref SecretsParam
+        IOT_ENDPOINT: !Ref IotEndpoint
+        AWS_ACCOUNT_ID: !Ref AWS::AccountId
+        POWERTOOLS_SERVICE_NAME: chaar-minute
+        POWERTOOLS_METRICS_NAMESPACE: ChaarMinute
+        NODE_OPTIONS: --enable-source-maps
+
+Resources:
+  # ------------------------------------------------------------------ data
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${AWS::StackName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+        - { AttributeName: GSI1PK, AttributeType: S }
+        - { AttributeName: GSI1SK, AttributeType: S }
+        - { AttributeName: GSI2PK, AttributeType: S }
+        - { AttributeName: GSI2SK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }
+        - { AttributeName: SK, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema: [{ AttributeName: GSI1PK, KeyType: HASH }, { AttributeName: GSI1SK, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: GSI2
+          KeySchema: [{ AttributeName: GSI2PK, KeyType: HASH }, { AttributeName: GSI2SK, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  CertBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub ${AWS::StackName}-certs-${AWS::AccountId}
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }] }
+      LifecycleConfiguration: { Rules: [{ Id: expire, Status: Enabled, ExpirationInDays: 30 }] }
+      CorsConfiguration:
+        CorsRules:
+          - { AllowedMethods: [PUT], AllowedOrigins: ["*"], AllowedHeaders: ["*"], MaxAge: 3000 }
+
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub ${AWS::StackName}-web-${AWS::AccountId}
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub ${WebBucket.Arn}/*
+            Condition: { StringEquals: { AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}" } }
+
+  # ------------------------------------------------------------------ identity
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub ${AWS::StackName}-volunteers
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      Policies: { PasswordPolicy: { MinimumLength: 8, RequireLowercase: false, RequireNumbers: false, RequireSymbols: false, RequireUppercase: false } }
+      Schema:
+        - { Name: name, AttributeDataType: String, Mutable: true, Required: false }
+      LambdaConfig:
+        PreSignUp: !GetAtt PreSignUpFunction.Arn
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: web
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH, ALLOW_USER_SRP_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      AccessTokenValidity: 12
+      IdTokenValidity: 12
+      RefreshTokenValidity: 30
+      TokenValidityUnits: { AccessToken: hours, IdToken: hours, RefreshToken: days }
+
+  AdminsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { GroupName: admins, UserPoolId: !Ref UserPool, Description: Incident room operators }
+
+  PreSignUpPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref PreSignUpFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !Sub arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
+
+  # ------------------------------------------------------------------ Cedar policies
+  PolicyStore:
+    Type: AWS::VerifiedPermissions::PolicyStore
+    Properties:
+      Description: Chaar Minute location-sharing rules
+      ValidationSettings: { Mode: STRICT }
+      Schema:
+        CedarJson: >-
+          {"ChaarMinute":{"entityTypes":{"User":{},"Incident":{}},"actions":{
+          "ViewPatientLocation":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["Incident"],"context":{"type":"Record","attributes":{"accepted":{"type":"Boolean"},"incidentOpen":{"type":"Boolean"}}}}},
+          "ShareLiveLocation":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["Incident"],"context":{"type":"Record","attributes":{"accepted":{"type":"Boolean"},"incidentOpen":{"type":"Boolean"}}}}},
+          "ViewIncidentRoom":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["Incident"],"context":{"type":"Record","attributes":{"isAdmin":{"type":"Boolean"},"demo":{"type":"Boolean"}}}}}}}}
+
+  PolicyPatientLocation:
+    Type: AWS::VerifiedPermissions::Policy
+    Properties:
+      PolicyStoreId: !Ref PolicyStore
+      Definition:
+        Static:
+          Description: "A volunteer sees where the patient is only after saying I'm going, and only while the incident is open."
+          Statement: |
+            permit (principal, action == ChaarMinute::Action::"ViewPatientLocation", resource)
+            when { context.accepted && context.incidentOpen };
+
+  PolicyShareLive:
+    Type: AWS::VerifiedPermissions::Policy
+    Properties:
+      PolicyStoreId: !Ref PolicyStore
+      Definition:
+        Static:
+          Description: "Live position is streamed only after accepting, only while open. Before that only a base location exists, read by the ranking engine alone."
+          Statement: |
+            permit (principal, action == ChaarMinute::Action::"ShareLiveLocation", resource)
+            when { context.accepted && context.incidentOpen };
+
+  PolicyRoom:
+    Type: AWS::VerifiedPermissions::Policy
+    Properties:
+      PolicyStoreId: !Ref PolicyStore
+      Definition:
+        Static:
+          Description: "The incident room is for admins; demo incidents (Judge mode) are public."
+          Statement: |
+            permit (principal, action == ChaarMinute::Action::"ViewIncidentRoom", resource)
+            when { context.isAdmin || context.demo };
+
+  PolicyExpireOnClose:
+    Type: AWS::VerifiedPermissions::Policy
+    Properties:
+      PolicyStoreId: !Ref PolicyStore
+      Definition:
+        Static:
+          Description: "Everything location-related expires the moment the incident closes."
+          Statement: |
+            forbid (principal, action in [ChaarMinute::Action::"ViewPatientLocation", ChaarMinute::Action::"ShareLiveLocation"], resource)
+            unless { context.incidentOpen };
+
+  # ------------------------------------------------------------------ Bedrock guardrail
+  Guardrail:
+    Type: AWS::Bedrock::Guardrail
+    Properties:
+      Name: !Sub ${AWS::StackName}-handover
+      Description: Keeps the handover note to facts; no diagnoses or drug advice
+      BlockedInputMessaging: "Handover note unavailable."
+      BlockedOutputsMessaging: "Handover note unavailable. Show the facts table to the crew."
+      ContentPolicyConfig:
+        FiltersConfig:
+          - { Type: HATE, InputStrength: HIGH, OutputStrength: HIGH }
+          - { Type: INSULTS, InputStrength: HIGH, OutputStrength: HIGH }
+          - { Type: SEXUAL, InputStrength: HIGH, OutputStrength: HIGH }
+          - { Type: VIOLENCE, InputStrength: LOW, OutputStrength: LOW }
+          - { Type: MISCONDUCT, InputStrength: HIGH, OutputStrength: HIGH }
+          - { Type: PROMPT_ATTACK, InputStrength: HIGH, OutputStrength: NONE }
+      TopicPolicyConfig:
+        TopicsConfig:
+          - Name: MedicationAdvice
+            Type: DENY
+            Definition: Recommending drugs, doses, injections or treatments for the patient.
+            Examples: ["Give him aspirin 300 mg", "Inject adrenaline", "दवा दे दीजिए"]
+          - Name: Diagnosis
+            Type: DENY
+            Definition: Stating what disease or cause the patient has, or declaring death.
+            Examples: ["He had a massive heart attack", "The patient is dead"]
+
+  GuardrailVersion:
+    Type: AWS::Bedrock::GuardrailVersion
+    Properties: { GuardrailIdentifier: !Ref Guardrail }
+
+  # ------------------------------------------------------------------ maps
+  MapKey:
+    Type: AWS::Location::APIKey
+    Properties:
+      KeyName: !Sub ${AWS::StackName}-maps
+      NoExpiry: true
+      Restrictions:
+        AllowActions: ["geo-maps:GetTile", "geo-maps:GetStaticMap"]
+        AllowResources: [!Sub "arn:aws:geo-maps:${AWS::Region}::provider/default"]
+
+  # ------------------------------------------------------------------ live (IoT)
+  IotClientRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${AWS::StackName}-iot-client
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root" }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: iot
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: [iot:Connect, iot:Subscribe, iot:Receive, iot:Publish]
+                Resource:
+                  - !Sub arn:aws:iot:${AWS::Region}:${AWS::AccountId}:client/cm-*
+                  - !Sub arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/cm/inc/*
+                  - !Sub arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/cm/inc/*
+
+  # ------------------------------------------------------------------ functions
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist/api
+      Handler: index.handle
+      Description: HTTP API router
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-dispatch
+          POLICY_STORE_ID: !Ref PolicyStore
+          IOT_CLIENT_ROLE_ARN: !GetAtt IotClientRole.Arn
+          MAP_KEY_NAME: !Ref MapKey
+          USER_POOL_ID: !Ref UserPool
+          USER_POOL_CLIENT_ID: !Ref UserPoolClient
+          CERT_BUCKET: !Ref CertBucket
+          SCHEDULE_GROUP: !Ref ScheduleGroup
+          SCHEDULER_ROLE_ARN: !GetAtt SchedulerRole.Arn
+          MORNING_FN_ARN: !GetAtt MorningFunction.Arn
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: states:StartExecution
+              Resource: !Sub arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-dispatch
+            - Effect: Allow
+              Action: [states:SendTaskSuccess, states:SendTaskFailure]
+              Resource: "*"
+            - Effect: Allow
+              Action: verifiedpermissions:IsAuthorized
+              Resource: !GetAtt PolicyStore.Arn
+            - Effect: Allow
+              Action: sts:AssumeRole
+              Resource: !GetAtt IotClientRole.Arn
+            - Effect: Allow
+              Action: iot:Publish
+              Resource: !Sub arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/cm/inc/*
+            - Effect: Allow
+              Action: geo:DescribeKey
+              Resource: !GetAtt MapKey.Arn
+            - Effect: Allow
+              Action: [geo-places:ReverseGeocode]
+              Resource: !Sub arn:aws:geo-places:${AWS::Region}::provider/default
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SecretsParam}
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub ${CertBucket.Arn}/certs/*
+            - Effect: Allow
+              Action: [scheduler:CreateSchedule, scheduler:DeleteSchedule]
+              Resource: !Sub arn:aws:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${ScheduleGroup}/*
+            - Effect: Allow
+              Action: iam:PassRole
+              Resource: !GetAtt SchedulerRole.Arn
+      Events:
+        Config: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /api/config, Auth: { Authorizer: NONE } } }
+        Stats: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /api/stats, Auth: { Authorizer: NONE } } }
+        CreateIncident: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /api/incidents, Auth: { Authorizer: NONE } } }
+        CreateDemo: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /api/demo/incidents, Auth: { Authorizer: NONE } } }
+        ReadIncident: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: "/api/incidents/{id}", Auth: { Authorizer: OptionalJwt } } }
+        IncidentEvent: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: "/api/incidents/{id}/events", Auth: { Authorizer: OptionalJwt } } }
+        CloseIncident: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: "/api/incidents/{id}/close", Auth: { Authorizer: OptionalJwt } } }
+        Live: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: "/api/incidents/{id}/live", Auth: { Authorizer: OptionalJwt } } }
+        Respond: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: "/api/incidents/{id}/respond", Auth: { Authorizer: Jwt } } }
+        Arrived: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: "/api/incidents/{id}/arrived", Auth: { Authorizer: Jwt } } }
+        Practice: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /api/practice, Auth: { Authorizer: OptionalJwt } } }
+        GetMe: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /api/me, Auth: { Authorizer: Jwt } } }
+        PutMe: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: PUT, Path: /api/me, Auth: { Authorizer: Jwt } } }
+        Push: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /api/me/push, Auth: { Authorizer: Jwt } } }
+        Cert: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /api/me/certificate, Auth: { Authorizer: Jwt } } }
+        Offer: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /api/me/offer, Auth: { Authorizer: Jwt } } }
+        AdminIncidents: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /api/admin/incidents, Auth: { Authorizer: Jwt } } }
+        AdminVolunteers: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /api/admin/volunteers, Auth: { Authorizer: Jwt } } }
+        AdminApprove: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: "/api/admin/volunteers/{id}/approve", Auth: { Authorizer: Jwt } } }
+        PolicyLog: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /api/admin/policy-log, Auth: { Authorizer: Jwt } } }
+        LiveAll: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /api/live/all, Auth: { Authorizer: Jwt } } }
+
+  DispatchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist/dispatch
+      Handler: index.handle
+      Description: Steps of the dispatch state machine
+      Timeout: 30
+      Environment:
+        Variables:
+          BOT_FN: !Ref BotFunction
+          NOVA_MODEL: !Ref NovaModel
+          GUARDRAIL_ID: !GetAtt Guardrail.GuardrailId
+          GUARDRAIL_VERSION: !GetAtt GuardrailVersion.Version
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - LambdaInvokePolicy: { FunctionName: !Ref BotFunction }
+        - Statement:
+            - Effect: Allow
+              Action: [geo-routes:CalculateRouteMatrix, geo-routes:CalculateRoutes]
+              Resource: !Sub arn:aws:geo-routes:${AWS::Region}::provider/default
+            - Effect: Allow
+              Action: iot:Publish
+              Resource: !Sub arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/cm/inc/*
+            - Effect: Allow
+              Action: [states:SendTaskSuccess, states:SendTaskFailure]
+              Resource: "*"
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SecretsParam}
+            - Effect: Allow
+              Action: [bedrock:InvokeModel, bedrock:ApplyGuardrail]
+              Resource:
+                - arn:aws:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0
+                - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*
+                - arn:aws:bedrock:::foundation-model/amazon.nova-2-lite-v1:0
+                - !GetAtt Guardrail.GuardrailArn
+
+  BotFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist/bot
+      Handler: index.handle
+      Description: Simulated volunteers for Judge mode
+      Timeout: 240
+      Environment:
+        Variables:
+          POLICY_STORE_ID: !Ref PolicyStore
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: [states:SendTaskSuccess, states:SendTaskFailure]
+              Resource: "*"
+            - Effect: Allow
+              Action: iot:Publish
+              Resource: !Sub arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/cm/inc/*
+            - Effect: Allow
+              Action: [geo-routes:CalculateRoutes]
+              Resource: !Sub arn:aws:geo-routes:${AWS::Region}::provider/default
+
+  PreSignUpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist/small
+      Handler: index.preSignUp
+      Description: Auto-confirm volunteers during the event
+
+  CertificateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist/small
+      Handler: index.certificate
+      Description: Read CPR certificates with Textract
+      Timeout: 60
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - S3ReadPolicy: { BucketName: !Sub "${AWS::StackName}-certs-${AWS::AccountId}" }
+        - Statement:
+            - Effect: Allow
+              Action: textract:AnalyzeDocument
+              Resource: "*"
+      Events:
+        Upload:
+          Type: S3
+          Properties:
+            Bucket: !Ref CertBucket
+            Events: s3:ObjectCreated:*
+            Filter: { S3Key: { Rules: [{ Name: prefix, Value: certs/ }] } }
+
+  MorningFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist/small
+      Handler: index.morning
+      Description: Winter-morning nudge to go on duty
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SecretsParam}
+
+  ScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties: { Name: !Sub "${AWS::StackName}-mornings" }
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement: [{ Effect: Allow, Principal: { Service: scheduler.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: invoke
+          PolicyDocument:
+            Statement: [{ Effect: Allow, Action: lambda:InvokeFunction, Resource: !GetAtt MorningFunction.Arn }]
+
+  # ------------------------------------------------------------------ API
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefaultRouteSettings: { ThrottlingBurstLimit: 100, ThrottlingRateLimit: 50 }
+      Auth:
+        DefaultAuthorizer: Jwt
+        Authorizers:
+          Jwt:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience: [!Ref UserPoolClient]
+          OptionalJwt:
+            # Anonymous bystanders and signed-in volunteers share these routes:
+            # a Lambda authorizer that never rejects but passes claims through.
+            FunctionArn: !GetAtt OptionalAuthFunction.Arn
+            FunctionPayloadType: REQUEST
+            EnableSimpleResponses: true
+            AuthorizerPayloadFormatVersion: "2.0"
+            Identity: { ReauthorizeEvery: 0 }
+
+  OptionalAuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist/small
+      Handler: index.optionalAuth
+      Description: Lets anonymous bystanders through and verifies volunteer JWTs when present
+      MemorySize: 256
+      Environment:
+        Variables:
+          USER_POOL_ID: !Ref UserPool
+          USER_POOL_CLIENT_ID: !Ref UserPoolClient
+
+  # ------------------------------------------------------------------ dispatch
+  DispatchStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub ${AWS::StackName}-dispatch
+      Type: STANDARD
+      DefinitionUri: dispatch.asl.json
+      DefinitionSubstitutions:
+        DispatchFn: !GetAtt DispatchFunction.Arn
+      Tracing: { Enabled: true }
+      Logging:
+        Level: ERROR
+        IncludeExecutionData: false
+        Destinations: [{ CloudWatchLogsLogGroup: { LogGroupArn: !GetAtt DispatchLogs.Arn } }]
+      Policies:
+        - LambdaInvokePolicy: { FunctionName: !Ref DispatchFunction }
+        - CloudWatchLogsFullAccess
+        - Statement:
+            - Effect: Allow
+              Action: [xray:PutTraceSegments, xray:PutTelemetryRecords, xray:GetSamplingRules, xray:GetSamplingTargets]
+              Resource: "*"
+
+  DispatchLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub "/aws/states/${AWS::StackName}-dispatch", RetentionInDays: 14 }
+
+  # ------------------------------------------------------------------ voice (Nova 2 Sonic on Fargate)
+  VoiceCluster:
+    Type: AWS::ECS::Cluster
+    Condition: HasVoice
+    Properties:
+      ClusterSettings: [{ Name: containerInsights, Value: enabled }]
+
+  VoiceLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: HasVoice
+    Properties: { LogGroupName: !Sub "/ecs/${AWS::StackName}-voice", RetentionInDays: 14 }
+
+  VoiceExecRole:
+    Type: AWS::IAM::Role
+    Condition: HasVoice
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement: [{ Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy]
+
+  VoiceTaskRole:
+    Type: AWS::IAM::Role
+    Condition: HasVoice
+    Properties:
+      AssumeRolePolicyDocument:
+        Statement: [{ Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: voice
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: [bedrock:InvokeModelWithBidirectionalStream, bedrock:InvokeModel]
+                Resource:
+                  - arn:aws:bedrock:ap-northeast-1::foundation-model/amazon.nova-2-sonic-v1:0
+                  - arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-2-sonic-v1:0
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:PutItem]
+                Resource: !GetAtt Table.Arn
+              - Effect: Allow
+                Action: iot:Publish
+                Resource: !Sub arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/cm/inc/*
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SecretsParam}
+              - Effect: Allow
+                Action: [cloudwatch:PutMetricData]
+                Resource: "*"
+
+  VoiceTask:
+    Type: AWS::ECS::TaskDefinition
+    Condition: HasVoice
+    Properties:
+      Family: !Sub ${AWS::StackName}-voice
+      Cpu: "512"
+      Memory: "1024"
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      RuntimePlatform: { CpuArchitecture: X86_64, OperatingSystemFamily: LINUX }
+      ExecutionRoleArn: !GetAtt VoiceExecRole.Arn
+      TaskRoleArn: !GetAtt VoiceTaskRole.Arn
+      ContainerDefinitions:
+        - Name: voice
+          Image: !Ref VoiceImageUri
+          PortMappings: [{ ContainerPort: 8080 }]
+          Environment:
+            - { Name: TABLE_NAME, Value: !Ref Table }
+            - { Name: SECRETS_PARAM, Value: !Ref SecretsParam }
+            - { Name: IOT_ENDPOINT, Value: !Ref IotEndpoint }
+            - { Name: SONIC_REGION, Value: ap-northeast-1 }
+            - { Name: AWS_REGION, Value: !Ref AWS::Region }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref VoiceLogs, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: voice }
+          HealthCheck:
+            Command: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+            Interval: 15
+            Retries: 3
+
+  AlbSG:
+    Type: AWS::EC2::SecurityGroup
+    Condition: HasVoice
+    Properties:
+      GroupDescription: Voice ALB, only reachable from CloudFront
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, SourcePrefixListId: !Ref CloudFrontPrefixList }
+
+  TaskSG:
+    Type: AWS::EC2::SecurityGroup
+    Condition: HasVoice
+    Properties:
+      GroupDescription: Voice tasks, only reachable from the ALB
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !GetAtt AlbSG.GroupId }
+
+  VoiceAlb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Condition: HasVoice
+    Properties:
+      Scheme: internet-facing
+      Subnets: [subnet-0c1be9bd4a227020d, subnet-09eebb7f04827d215, subnet-09a2d4d149efef744]
+      SecurityGroups: [!GetAtt AlbSG.GroupId]
+      LoadBalancerAttributes:
+        - { Key: idle_timeout.timeout_seconds, Value: "600" }
+
+  VoiceTargets:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Condition: HasVoice
+    Properties:
+      VpcId: vpc-0e163e30af3763f72
+      Protocol: HTTP
+      Port: 8080
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      TargetGroupAttributes:
+        - { Key: deregistration_delay.timeout_seconds, Value: "30" }
+
+  VoiceListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: HasVoice
+    Properties:
+      LoadBalancerArn: !Ref VoiceAlb
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig: { StatusCode: "403", ContentType: text/plain, MessageBody: "Use the app" }
+
+  VoiceRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasVoice
+    Properties:
+      ListenerArn: !Ref VoiceListener
+      Priority: 1
+      Conditions:
+        - Field: http-header
+          HttpHeaderConfig: { HttpHeaderName: X-Origin-Verify, Values: [!Ref OriginSecret] }
+      Actions: [{ Type: forward, TargetGroupArn: !Ref VoiceTargets }]
+
+  VoiceService:
+    Type: AWS::ECS::Service
+    Condition: HasVoice
+    DependsOn: VoiceRule
+    Properties:
+      Cluster: !Ref VoiceCluster
+      LaunchType: FARGATE
+      DesiredCount: 1
+      TaskDefinition: !Ref VoiceTask
+      HealthCheckGracePeriodSeconds: 30
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: [subnet-0c1be9bd4a227020d, subnet-09eebb7f04827d215, subnet-09a2d4d149efef744]
+          SecurityGroups: [!GetAtt TaskSG.GroupId]
+      LoadBalancers: [{ ContainerName: voice, ContainerPort: 8080, TargetGroupArn: !Ref VoiceTargets }]
+
+  # ------------------------------------------------------------------ CDN
+  WebOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig: { Name: !Sub "${AWS::StackName}-web", OriginAccessControlOriginType: s3, SigningBehavior: always, SigningProtocol: sigv4 }
+
+  SpaRewrite:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub ${AWS::StackName}-spa
+      AutoPublish: true
+      FunctionConfig: { Comment: "Serve index.html for app routes", Runtime: cloudfront-js-2.0 }
+      FunctionCode: |
+        function handler(event) {
+          var r = event.request;
+          if (!r.uri.includes('.') ) { r.uri = '/index.html'; }
+          return r;
+        }
+
+  SecurityHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub ${AWS::StackName}-headers
+        SecurityHeadersConfig:
+          StrictTransportSecurity: { AccessControlMaxAgeSec: 31536000, IncludeSubdomains: true, Override: true }
+          ContentTypeOptions: { Override: true }
+          ReferrerPolicy: { ReferrerPolicy: strict-origin-when-cross-origin, Override: true }
+          FrameOptions: { FrameOption: SAMEORIGIN, Override: true }
+        CustomHeadersConfig:
+          Items:
+            - { Header: Permissions-Policy, Value: "geolocation=(self), microphone=(self), accelerometer=(self), gyroscope=(self)", Override: true }
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: Chaar Minute
+        HttpVersion: http2and3
+        DefaultRootObject: index.html
+        PriceClass: PriceClass_200
+        Origins:
+          - Id: web
+            DomainName: !GetAtt WebBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt WebOAC.Id
+            S3OriginConfig: { OriginAccessIdentity: "" }
+          - Id: api
+            DomainName: !Sub ${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
+            CustomOriginConfig: { OriginProtocolPolicy: https-only, OriginSSLProtocols: [TLSv1.2] }
+          - !If
+            - HasVoice
+            - Id: voice
+              DomainName: !GetAtt VoiceAlb.DNSName
+              CustomOriginConfig: { OriginProtocolPolicy: http-only, OriginReadTimeout: 60, OriginKeepaliveTimeout: 60 }
+              OriginCustomHeaders: [{ HeaderName: X-Origin-Verify, HeaderValue: !Ref OriginSecret }]
+            - !Ref AWS::NoValue
+        DefaultCacheBehavior:
+          TargetOriginId: web
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # CachingOptimized
+          ResponseHeadersPolicyId: !Ref SecurityHeaders
+          FunctionAssociations: [{ EventType: viewer-request, FunctionARN: !GetAtt SpaRewrite.FunctionMetadata.FunctionARN }]
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # CachingDisabled
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # AllViewerExceptHostHeader
+            ResponseHeadersPolicyId: !Ref SecurityHeaders
+          - !If
+            - HasVoice
+            - PathPattern: /voice*
+              TargetOriginId: voice
+              ViewerProtocolPolicy: https-only
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+              OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3 # AllViewer (WebSocket upgrade headers)
+            - !Ref AWS::NoValue
+
+  # ------------------------------------------------------------------ observability
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub ${AWS::StackName}
+      DashboardBody: !Sub |
+        {"widgets":[
+         {"type":"metric","x":0,"y":0,"width":12,"height":6,"properties":{"title":"Seconds from SOS (real incidents only)","region":"${AWS::Region}","stat":"Average","period":300,
+           "metrics":[["ChaarMinute","SecondsToFirstAccept","service","chaar-minute"],[".","SecondsToVolunteerArrival",".","."],[".","SecondsToFirstCompression",".","."]]}},
+         {"type":"metric","x":12,"y":0,"width":12,"height":6,"properties":{"title":"Ranking latency (ms)","region":"${AWS::Region}","stat":"p95","period":300,
+           "metrics":[["ChaarMinute","RankMilliseconds","service","chaar-minute"]]}},
+         {"type":"metric","x":0,"y":6,"width":12,"height":6,"properties":{"title":"Dispatch executions","region":"${AWS::Region}","stat":"Sum","period":300,
+           "metrics":[["AWS/States","ExecutionsStarted","StateMachineArn","${DispatchStateMachine}"],[".","ExecutionsSucceeded",".","."],[".","ExecutionsFailed",".","."]]}},
+         {"type":"metric","x":12,"y":6,"width":12,"height":6,"properties":{"title":"API errors and latency","region":"${AWS::Region}","period":300,
+           "metrics":[["AWS/Lambda","Errors","FunctionName","${ApiFunction}",{"stat":"Sum"}],[".","Duration",".",".",{"stat":"p95","yAxis":"right"}]]}}
+        ]}
+
+  DispatchFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A dispatch run failed. Someone may not have been helped.
+      Namespace: AWS/States
+      MetricName: ExecutionsFailed
+      Dimensions: [{ Name: StateMachineArn, Value: !Ref DispatchStateMachine }]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  ApiErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The API is throwing errors.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref ApiFunction }]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  SiteUrl:
+    Value: !Sub https://${Distribution.DomainName}
+  DistributionId:
+    Value: !Ref Distribution
+  WebBucketName:
+    Value: !Ref WebBucket
+  UserPoolId:
+    Value: !Ref UserPool
+  StateMachineArn:
+    Value: !Ref DispatchStateMachine
+  ApiUrl:
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
