@@ -8,3 +8,4 @@ coverage/
 web/public/audio/*.mp3.tmp
 samconfig.local.toml
 .DS_Store
+*.pcm

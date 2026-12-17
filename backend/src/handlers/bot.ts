@@ -19,15 +19,16 @@ interface In {
 }
 
 export async function handle(e: In) {
-  const v = (await getVolunteer(e.volunteerId)) as (Awaited<ReturnType<typeof getVolunteer>> & { botBehaviour?: string }) | undefined;
+  const v = (await getVolunteer(e.volunteerId)) as (Awaited<ReturnType<typeof getVolunteer>> & { botBehaviour?: string; botDelayS?: number }) | undefined;
   const inc = await getIncident(e.incidentId);
   if (!v?.isBot || !inc?.demo) return;
   const behaviour = v.botBehaviour ?? "ignore";
   if (behaviour === "ignore") return; // the wave's 20 s timeout will fire
 
-  await sleep(behaviour === "decline" ? 4000 : 6500);
+  await sleep(behaviour === "decline" ? 4000 : (v.botDelayS ?? 6.5) * 1000);
   const offer = await getOffer(e.incidentId, e.volunteerId);
-  if (offer?.status !== "offered") return;
+  // "superseded" = someone else accepted first; an accepting bot still joins as backup.
+  if (offer?.status !== "offered" && !(behaviour === "accept" && offer?.status === "superseded")) return;
 
   if (behaviour === "decline") {
     await setOfferStatus(e.incidentId, e.volunteerId, "declined").catch(() => undefined);

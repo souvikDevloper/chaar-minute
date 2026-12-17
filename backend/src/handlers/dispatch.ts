@@ -97,7 +97,8 @@ async function offer(inc: Incident, input: Input) {
           incidentId: inc.incidentId,
           title: inc.lang === "hi" ? "कार्डियक अरेस्ट — क्या आप जा सकते हैं?" : "Cardiac arrest nearby. Can you go?",
           body: `${Math.round(c.straightM)} m · ${Math.ceil(c.etaS / 60)} min walk · ${inc.place ?? ""}`.trim(),
-        });
+          url: "/v",
+        }, v?.volunteerId);
       }
     }),
   );
@@ -121,7 +122,13 @@ async function accepted(inc: Incident, input: Input) {
   const responders = [{ volunteerId: a.volunteerId, name: a.name, acceptedAt: now(), etaS: a.etaS, role: "primary" as const }];
   await patchIncident(inc.incidentId, { status: "accepted", responders });
   const others = (await listOffers(inc.incidentId)).filter((o) => o.status === "offered" && o.volunteerId !== a.volunteerId);
-  await Promise.all(others.map((o) => setOfferStatus(inc.incidentId, o.volunteerId, "superseded", "offered").catch(() => undefined)));
+  await Promise.all(others.map(async (o) => {
+    await setOfferStatus(inc.incidentId, o.volunteerId, "superseded", "offered").catch(() => undefined);
+    if (o.volunteerId.startsWith("bot-")) return;
+    // Same notification tag: replaces the "Can you go?" alert on their phone.
+    const v = await getVolunteer(o.volunteerId);
+    await sendPush(v?.push, { type: "taken", incidentId: inc.incidentId, url: "/v", title: `${a.name} is going`, body: "Thank you for being on duty. Already on your way? Keep going: a second pair of hands helps." }, v?.volunteerId);
+  }));
   const secs = Math.round((Date.now() - Date.parse(inc.createdAt)) / 1000);
   await addEvent(inc.incidentId, "accepted", { name: a.name, etaS: a.etaS, secondsFromSos: secs });
   await publishEvent(inc.incidentId, "accepted", { name: a.name, etaS: a.etaS, secondsFromSos: secs });
@@ -204,17 +211,43 @@ async function handover(inc: Incident) {
   } catch (err) {
     logger.warn("Nova handover failed, using the facts only", { err: String(err) });
   }
-  // Safety net: if the model wrote a number that isn't in the facts, drop its text.
-  const allowed = new Set(JSON.stringify(facts).match(/\d+/g) ?? []);
-  const suspicious = (text.match(/\d+/g) ?? []).filter((n) => !allowed.has(n) && n !== "108");
+  // Safety net: if the model wrote a number that isn't in the facts, drop its
+  // text. Compare as numbers so "8:50" matches "08:50".
+  const suspicious = unsupportedNumbers(text, facts);
   if (suspicious.length) {
     logger.warn("Handover text had numbers not in the facts; using facts only", { suspicious });
     text = "";
   }
+  if (!text) text = factsNote(facts); // never leave the crew without a note
   await patchIncident(inc.incidentId, { handover: text, handoverFacts: facts });
   await addEvent(inc.incidentId, "handover_ready", {});
   await publishEvent(inc.incidentId, "handover_ready", { text, facts });
   return { ok: true };
+}
+
+/** Numbers in the note that are not in the facts ("08:50" matches "8:50"; 108 is always allowed). */
+export function unsupportedNumbers(text: string, facts: object) {
+  const nums = (x: string) => (x.match(/\d+/g) ?? []).map((n) => String(Number(n)));
+  const allowed = new Set([...nums(JSON.stringify(Object.values(facts))), "108"]); // values only: labels like "100–120/min" are not facts
+  return nums(text).filter((n) => !allowed.has(n));
+}
+
+/** Plain template used when Nova is unavailable or its note failed the check. */
+export function factsNote(f: ReturnType<typeof handoverFacts>) {
+  const en = [
+    `SOS at ${f["SOS pressed"]}, ${f.Place}.`,
+    `Patient at start: ${f["Patient at start"]}.`,
+    f["CPR given"] !== "not recorded" ? `Compressions started at ${f["First compression"]} by ${f["First compressions given by"]}.` : "",
+    typeof f["CPR duration (s)"] === "number" ? `CPR for ${f["CPR duration (s)"]} s.` : "",
+    `First trained responder on scene: ${f["First trained responder on scene"]}.`,
+  ].filter(Boolean).join(" ");
+  const hi = [
+    `SOS ${f["SOS pressed"]} बजे, ${f.Place}।`,
+    f["CPR given"] !== "not recorded" ? `छाती दबाना ${f["First compression"]} बजे शुरू हुआ।` : "",
+    typeof f["CPR duration (s)"] === "number" ? `CPR ${f["CPR duration (s)"]} सेकंड चला।` : "",
+    `पहला प्रशिक्षित स्वयंसेवक: ${f["First trained responder on scene"]}।`,
+  ].filter(Boolean).join(" ");
+  return `${en}\n\n${hi}`;
 }
 
 async function close(inc: Incident) {

@@ -1,10 +1,10 @@
 // Smoke test for the voice coach: streams a recorded Hindi caller into the
 // WebSocket and prints what the coach says, its tool calls and latency.
-// Usage: node scripts/voice-smoke.mjs <wsBase> <incidentId> <voiceToken> <pcm16k-file>
+// Usage: node scripts/voice-smoke.mjs <wsBase> <incidentId> <voiceToken> <pcm16k-file> [listenSeconds]
 import fs from "node:fs";
 import WebSocket from "../voice/node_modules/ws/wrapper.mjs";
 
-const [base, incident, token, file] = process.argv.slice(2);
+const [base, incident, token, file, listen = "9"] = process.argv.slice(2);
 const ws = new WebSocket(`${base}/voice?incident=${incident}&token=${encodeURIComponent(token)}&lang=hi`);
 const out = [];
 let t0 = 0;
@@ -22,7 +22,14 @@ ws.on("open", async () => {
     if (i >= pcm.length && !t0) t0 = Date.now();
     await new Promise((r) => setTimeout(r, 100));
   }
-  setTimeout(() => { ws.send(JSON.stringify({ type: "bye" })); ws.close(); }, 9000);
+  // keep streaming silence like a real open mic while we listen for announcements
+  const until = Date.now() + Number(listen) * 1000;
+  while (Date.now() < until && ws.readyState === 1) {
+    ws.send(Buffer.alloc(3200));
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  ws.send(JSON.stringify({ type: "bye" }));
+  ws.close();
 });
 ws.on("message", (d, bin) => {
   if (bin) { out.push(Buffer.from(d)); return; }

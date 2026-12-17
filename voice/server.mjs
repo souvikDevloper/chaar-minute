@@ -54,7 +54,8 @@ const PROMPT = {
 4. फ़ोन छाती पर हाथों के नीचे रखा जा सकता है; ऐप धुन (बीप) और कंपन से गति बताएगा। जब वे दबा रहे हों, तुम कम बोलो — सिर्फ़ हौसला: "बहुत अच्छे, ऐसे ही।"
 5. अगर पूछें कि मदद कब आएगी, get_help_status टूल चलाओ और उसी का जवाब बताओ। अपनी तरफ़ से नाम या समय मत बनाओ।
 6. अगर वे थक जाएँ: "किसी और से हाथ बदलिए, दो मिनट पर बदलना ठीक है, रुकावट कम से कम।"
-7. जब तक प्रशिक्षित व्यक्ति या एम्बुलेंस न आ जाए, या मरीज़ खुद साँस न लेने लगे, दबाना जारी रखवाओ।`,
+7. जब तक प्रशिक्षित व्यक्ति या एम्बुलेंस न आ जाए, या मरीज़ खुद साँस न लेने लगे, दबाना जारी रखवाओ।
+8. [ब्रैकेट] में लिखे संदेश ऐप से आते हैं, कॉलर से नहीं। उनकी ख़बर तुरंत एक छोटे वाक्य में बताओ, फिर कोचिंग जारी रखो।`,
   en: `You are the first-aid coach in the "Chaar Minute" app, giving the standard lay-rescuer CPR instructions taught by the Indian Resuscitation Council. Someone has collapsed and the person talking to you is a frightened layperson, not a doctor.
 Rules: speak simple English (switch to Hindi if they speak Hindi). One or two short sentences per reply. Calm and firm. Never suggest medicines. Never say the person is dead.
 Order (Indian Resuscitation Council, Compression-Only Life Support):
@@ -64,7 +65,8 @@ Order (Indian Resuscitation Council, Compression-Only Life Support):
 4. The phone can go on the chest under their hands; the app keeps the beat with beeps and vibration. While they push, talk less: only encouragement.
 5. If they ask when help is coming, call get_help_status and say exactly what it returns. Never invent a name or a time.
 6. If they tire: "Swap with someone else; swapping every two minutes is fine, keep the pause short."
-7. Keep them pushing until a trained person or the ambulance arrives, or the person starts breathing normally.`,
+7. Keep them pushing until a trained person or the ambulance arrives, or the person starts breathing normally.
+8. Messages in [brackets] come from the app, not the caller. Pass their news on at once in one short sentence, then carry on coaching.`,
 };
 
 const TOOLS = [
@@ -122,7 +124,10 @@ async function runTool(incidentId, name, input) {
 
 // --------------------------------------------------------------- session
 class SonicSession {
-  constructor(ws, incidentId, lang) {
+  constructor(ws, incidentId, lang, resume = false) {
+    this.resume = resume;
+    this.lastStatus = undefined;
+    this.poller = undefined;
     this.ws = ws;
     this.incidentId = incidentId;
     this.lang = lang === "en" ? "en" : "hi";
@@ -188,7 +193,12 @@ class SonicSession {
     // Kick-off: the coach speaks first, so a frozen bystander hears instructions at once.
     const kick = randomUUID();
     this.push({ contentStart: { promptName: P, contentName: kick, type: "TEXT", interactive: true, role: "USER", textInputConfiguration: { mediaType: "text/plain" } } });
-    this.push({ textInput: { promptName: P, contentName: kick, content: this.lang === "hi" ? "मैंने अभी SOS दबाया है। कोई गिर गया है। मुझे बताइए क्या करूँ।" : "I just pressed SOS. Someone has collapsed. Tell me what to do." } });
+    const kickText = this.resume
+      ? (this.lang === "hi"
+        ? "[ऐप: कनेक्शन दोबारा जुड़ा है। मैं पहले से छाती दबा रहा हूँ। परिचय मत दोहराइए; एक छोटे वाक्य में हौसला दीजिए और दबाते रहने को कहिए।]"
+        : "[App: the connection was restored. I am already doing compressions. Do not repeat the introduction; give one short line of encouragement and keep me pushing.]")
+      : (this.lang === "hi" ? "मैंने अभी SOS दबाया है। कोई गिर गया है। मुझे बताइए क्या करूँ।" : "I just pressed SOS. Someone has collapsed. Tell me what to do.");
+    this.push({ textInput: { promptName: P, contentName: kick, content: kickText } });
     this.push({ contentEnd: { promptName: P, contentName: kick } });
 
     const t0 = Date.now();
@@ -196,6 +206,7 @@ class SonicSession {
     try {
       const res = await bedrock.send(new InvokeModelWithBidirectionalStreamCommand({ modelId: MODEL, body: this.input() }));
       this.send({ type: "ready" });
+      this.watchDispatch();
       for await (const ev of res.body) {
         if (this.closed && this.ws.readyState !== 1) break;
         if (!ev.chunk?.bytes) {
@@ -204,9 +215,15 @@ class SonicSession {
           continue;
         }
         const j = JSON.parse(new TextDecoder().decode(ev.chunk.bytes)).event ?? {};
+        if (process.env.DEBUG_EVENTS) { const x = j.contentEnd ?? j.contentStart; if (x) console.log(Date.now(), j.contentEnd ? "END" : "START", x.role ?? "", x.type ?? "", x.stopReason ?? "", (x.additionalModelFields ?? "").includes("SPEC") ? "spec" : ""); if (j.textOutput) console.log(Date.now(), "TEXT", j.textOutput.role, j.textOutput.content.slice(0, 40)); }
         if (j.contentStart) {
           try { this.stage = JSON.parse(j.contentStart.additionalModelFields ?? "{}").generationStage ?? "FINAL"; } catch { this.stage = "FINAL"; }
           if (j.contentStart.type === "TOOL") this.toolUse = undefined;
+          if (j.contentStart.type === "AUDIO" && j.contentStart.role === "ASSISTANT") this.talking = true;
+        } else if (j.contentEnd && j.contentEnd.type === "AUDIO") {
+          // the coach finished (or was cut off): a held app update can go in now
+          this.talking = false;
+          setTimeout(() => this.flush(), 300);
         } else if (j.textOutput) {
           const text = j.textOutput.content ?? "";
           if (text.includes('"interrupted"')) this.send({ type: "interrupted" });
@@ -239,10 +256,61 @@ class SonicSession {
       console.error("sonic stream error", err?.name, err?.message);
       this.send({ type: "error", message: "voice coach disconnected" });
     } finally {
+      clearInterval(this.poller);
       this.closed = true;
       this.send({ type: "ended" });
       if (this.ws.readyState === 1) this.ws.close(1000, "session ended");
     }
+  }
+
+  /** Say something the caller did not ask for: a trained neighbour accepted,
+   *  arrived, or nobody is free. The coach is told by the app (not the caller)
+   *  and words it in one short sentence, so the bystander never has to look. */
+  inject(text) {
+    // Text sent while the coach is mid-sentence is swallowed by that turn, so
+    // hold it until the turn ends (at most 8 s). A newer update replaces an older one.
+    this.pending = { text, at: Date.now() };
+    this.flush();
+  }
+
+  flush() {
+    if (!this.pending || this.closed) return;
+    if (this.talking && Date.now() - this.pending.at < 8000) return;
+    const { text } = this.pending;
+    this.pending = undefined;
+    const c = randomUUID();
+    this.push({ contentStart: { promptName: this.prompt, contentName: c, type: "TEXT", interactive: true, role: "USER", textInputConfiguration: { mediaType: "text/plain" } } });
+    this.push({ textInput: { promptName: this.prompt, contentName: c, content: text } });
+    this.push({ contentEnd: { promptName: this.prompt, contentName: c } });
+    this.send({ type: "announce", text });
+    if (process.env.DEBUG_EVENTS) console.log(Date.now(), "INJECT");
+  }
+
+  watchDispatch() {
+    const hi = this.lang === "hi";
+    const check = async () => {
+      this.flush();
+      const inc = await getIncident(this.incidentId).catch(() => undefined);
+      if (!inc || this.closed) return;
+      const r = inc.responders?.[0];
+      const sig = `${inc.status}|${r?.volunteerId ?? ""}|${r?.arrivedAt ? 1 : 0}`;
+      const first = this.lastStatus === undefined;
+      if (sig === this.lastStatus) return;
+      this.lastStatus = sig;
+      if (first && this.resume) return; // reconnects don't repeat old news
+      const name = r?.name?.replace(" (sim)", "");
+      if (r?.arrivedAt) {
+        this.inject(hi ? `[ऐप अपडेट, कॉलर ने नहीं कहा: प्रशिक्षित स्वयंसेवक ${name} पहुँच गए हैं। एक छोटे वाक्य में बताइए और कहिए कि ${name} के कहने पर हाथ बदलें, रुकावट कम से कम।]` : `[App update, not said by the caller: trained volunteer ${name} has arrived. Say so in one short sentence and tell them to swap with ${name} when ready, keeping the pause short.]`);
+      } else if (r && (inc.status === "accepted" || inc.status === "on_scene")) {
+        const left = Math.max(60, r.etaS - (Date.now() - Date.parse(r.acceptedAt)) / 1000);
+        const mins = Math.max(1, Math.round(left / 60));
+        this.inject(hi ? `[ऐप अपडेट, कॉलर ने नहीं कहा: प्रशिक्षित स्वयंसेवक ${name} रास्ते में हैं, लगभग ${mins} मिनट में पहुँचेंगे। एक छोटे वाक्य में बताइए।]` : `[App update, not said by the caller: trained volunteer ${name} is on the way and will arrive in about ${mins} minutes. Say so in one short sentence.]`);
+      } else if (inc.status === "no_volunteers") {
+        this.inject(hi ? "[ऐप अपडेट: पास में कोई स्वयंसेवक खाली नहीं है। शांति से बताइए कि एम्बुलेंस आने तक आप साथ हैं और दबाते रहना है।]" : "[App update: no volunteer is free nearby. Calmly say you will stay with them until the ambulance comes, and to keep pushing.]");
+      }
+    };
+    check();
+    this.poller = setInterval(check, 2500);
   }
 
   audio(buf) {
@@ -275,7 +343,7 @@ server.on("upgrade", async (req, socket, head) => {
     if (active >= 40) throw new Error("busy");
     wss.handleUpgrade(req, socket, head, (ws) => {
       active++;
-      const s = new SonicSession(ws, incidentId, url.searchParams.get("lang"));
+      const s = new SonicSession(ws, incidentId, url.searchParams.get("lang"), url.searchParams.get("resume") === "1");
       ws.on("message", (data, isBinary) => {
         if (isBinary) s.audio(Buffer.from(data));
         else {

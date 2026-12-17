@@ -5,20 +5,50 @@
     "RankByWalkingTime": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke",
-      "Parameters": { "FunctionName": "${DispatchFn}", "Payload": { "step": "rank", "incidentId.$": "$.incidentId" } },
-      "ResultSelector": { "waves.$": "$.Payload.waves", "count.$": "$.Payload.count", "widened.$": "$.Payload.widened" },
+      "Parameters": {
+        "FunctionName": "${DispatchFn}",
+        "Payload": {
+          "step": "rank",
+          "incidentId.$": "$.incidentId"
+        }
+      },
+      "ResultSelector": {
+        "waves.$": "$.Payload.waves",
+        "count.$": "$.Payload.count",
+        "widened.$": "$.Payload.widened"
+      },
       "ResultPath": "$.dispatch",
-      "Retry": [{ "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException", "Lambda.SdkClientException"], "IntervalSeconds": 1, "MaxAttempts": 3, "BackoffRate": 2 }],
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.TooManyRequestsException",
+            "Lambda.SdkClientException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
       "Next": "AnyoneNearby"
     },
     "AnyoneNearby": {
       "Type": "Choice",
-      "Choices": [{ "Variable": "$.dispatch.count", "NumericGreaterThan": 0, "Next": "FirstWave" }],
+      "Choices": [
+        {
+          "Variable": "$.dispatch.count",
+          "NumericGreaterThan": 0,
+          "Next": "FirstWave"
+        }
+      ],
       "Default": "WidenOrGiveUp"
     },
     "FirstWave": {
       "Type": "Pass",
-      "Result": { "value": 0, "hasMore": true },
+      "Result": {
+        "value": 0,
+        "hasMore": true
+      },
       "ResultPath": "$.wave",
       "Next": "OfferWave"
     },
@@ -28,107 +58,377 @@
       "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
       "Parameters": {
         "FunctionName": "${DispatchFn}",
-        "Payload": { "step": "offer", "incidentId.$": "$.incidentId", "wave.$": "$.wave", "dispatch.$": "$.dispatch", "token.$": "$$.Task.Token" }
+        "Payload": {
+          "step": "offer",
+          "incidentId.$": "$.incidentId",
+          "wave.$": "$.wave",
+          "dispatch.$": "$.dispatch",
+          "token.$": "$$.Task.Token"
+        }
       },
       "TimeoutSeconds": 20,
       "ResultPath": "$.accepted",
-      "Catch": [{ "ErrorEquals": ["States.Timeout", "AllDeclined"], "ResultPath": "$.waveError", "Next": "NextWave" }],
-      "Next": "Accepted"
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.Timeout",
+            "AllDeclined"
+          ],
+          "ResultPath": "$.waveError",
+          "Next": "NextWave"
+        }
+      ],
+      "Next": "Accepted",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ]
     },
     "NextWave": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke",
-      "Parameters": { "FunctionName": "${DispatchFn}", "Payload": { "step": "nextWave", "incidentId.$": "$.incidentId", "wave.$": "$.wave", "dispatch.$": "$.dispatch" } },
-      "ResultSelector": { "value.$": "$.Payload.value", "hasMore.$": "$.Payload.hasMore" },
+      "Parameters": {
+        "FunctionName": "${DispatchFn}",
+        "Payload": {
+          "step": "nextWave",
+          "incidentId.$": "$.incidentId",
+          "wave.$": "$.wave",
+          "dispatch.$": "$.dispatch"
+        }
+      },
+      "ResultSelector": {
+        "value.$": "$.Payload.value",
+        "hasMore.$": "$.Payload.hasMore"
+      },
       "ResultPath": "$.wave",
-      "Next": "MoreWaves"
+      "Next": "MoreWaves",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ]
     },
     "MoreWaves": {
       "Type": "Choice",
-      "Choices": [{ "Variable": "$.wave.hasMore", "BooleanEquals": true, "Next": "OfferWave" }],
+      "Choices": [
+        {
+          "Variable": "$.wave.hasMore",
+          "BooleanEquals": true,
+          "Next": "OfferWave"
+        }
+      ],
       "Default": "WidenOrGiveUp"
     },
     "WidenOrGiveUp": {
       "Type": "Choice",
-      "Choices": [{ "Variable": "$.dispatch.widened", "BooleanEquals": true, "Next": "NoVolunteers" }],
+      "Choices": [
+        {
+          "Variable": "$.dispatch.widened",
+          "BooleanEquals": true,
+          "Next": "NoVolunteers"
+        }
+      ],
       "Default": "WidenSearch"
     },
     "WidenSearch": {
       "Type": "Task",
       "Comment": "Nobody within 2 km said yes: ask people up to 4 km away who were not asked yet.",
       "Resource": "arn:aws:states:::lambda:invoke",
-      "Parameters": { "FunctionName": "${DispatchFn}", "Payload": { "step": "widen", "incidentId.$": "$.incidentId" } },
-      "ResultSelector": { "waves.$": "$.Payload.waves", "count.$": "$.Payload.count", "widened": true },
+      "Parameters": {
+        "FunctionName": "${DispatchFn}",
+        "Payload": {
+          "step": "widen",
+          "incidentId.$": "$.incidentId"
+        }
+      },
+      "ResultSelector": {
+        "waves.$": "$.Payload.waves",
+        "count.$": "$.Payload.count",
+        "widened": true
+      },
       "ResultPath": "$.dispatch",
-      "Next": "AnyoneFurther"
+      "Next": "AnyoneFurther",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ]
     },
     "AnyoneFurther": {
       "Type": "Choice",
-      "Choices": [{ "Variable": "$.dispatch.count", "NumericGreaterThan": 0, "Next": "FirstWave" }],
+      "Choices": [
+        {
+          "Variable": "$.dispatch.count",
+          "NumericGreaterThan": 0,
+          "Next": "FirstWave"
+        }
+      ],
       "Default": "NoVolunteers"
     },
     "NoVolunteers": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke",
-      "Parameters": { "FunctionName": "${DispatchFn}", "Payload": { "step": "noVolunteers", "incidentId.$": "$.incidentId" } },
+      "Parameters": {
+        "FunctionName": "${DispatchFn}",
+        "Payload": {
+          "step": "noVolunteers",
+          "incidentId.$": "$.incidentId"
+        }
+      },
       "ResultPath": null,
-      "Next": "WaitForHandover"
+      "Next": "WaitForHandover",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ]
     },
     "Accepted": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke",
-      "Parameters": { "FunctionName": "${DispatchFn}", "Payload": { "step": "accepted", "incidentId.$": "$.incidentId", "accepted.$": "$.accepted" } },
+      "Parameters": {
+        "FunctionName": "${DispatchFn}",
+        "Payload": {
+          "step": "accepted",
+          "incidentId.$": "$.incidentId",
+          "accepted.$": "$.accepted"
+        }
+      },
       "ResultPath": null,
-      "Next": "WaitForArrival"
+      "Next": "WaitForArrival",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ]
     },
     "WaitForArrival": {
       "Type": "Task",
       "Comment": "Stays open until the responder's phone says 'I'm here'. If that takes over 15 minutes, ask the next people.",
       "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
-      "Parameters": { "FunctionName": "${DispatchFn}", "Payload": { "step": "awaitArrival", "incidentId.$": "$.incidentId", "token.$": "$$.Task.Token" } },
+      "Parameters": {
+        "FunctionName": "${DispatchFn}",
+        "Payload": {
+          "step": "awaitArrival",
+          "incidentId.$": "$.incidentId",
+          "token.$": "$$.Task.Token"
+        }
+      },
       "TimeoutSeconds": 900,
       "ResultPath": null,
-      "Catch": [{ "ErrorEquals": ["States.Timeout"], "ResultPath": null, "Next": "ArrivalOverdue" }],
-      "Next": "OnScene"
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.Timeout"
+          ],
+          "ResultPath": null,
+          "Next": "ArrivalOverdue"
+        }
+      ],
+      "Next": "OnScene",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ]
     },
     "ArrivalOverdue": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke",
-      "Parameters": { "FunctionName": "${DispatchFn}", "Payload": { "step": "overdue", "incidentId.$": "$.incidentId" } },
+      "Parameters": {
+        "FunctionName": "${DispatchFn}",
+        "Payload": {
+          "step": "overdue",
+          "incidentId.$": "$.incidentId"
+        }
+      },
       "ResultPath": null,
-      "Next": "NextWave"
+      "Next": "NextWave",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ]
     },
     "OnScene": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke",
-      "Parameters": { "FunctionName": "${DispatchFn}", "Payload": { "step": "onScene", "incidentId.$": "$.incidentId" } },
+      "Parameters": {
+        "FunctionName": "${DispatchFn}",
+        "Payload": {
+          "step": "onScene",
+          "incidentId.$": "$.incidentId"
+        }
+      },
       "ResultPath": null,
-      "Next": "WaitForHandover"
+      "Next": "WaitForHandover",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ]
     },
     "WaitForHandover": {
       "Type": "Task",
       "Comment": "Closes only when a responder or the bystander records the handover to the ambulance (or after an hour).",
       "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
-      "Parameters": { "FunctionName": "${DispatchFn}", "Payload": { "step": "awaitClose", "incidentId.$": "$.incidentId", "token.$": "$$.Task.Token" } },
+      "Parameters": {
+        "FunctionName": "${DispatchFn}",
+        "Payload": {
+          "step": "awaitClose",
+          "incidentId.$": "$.incidentId",
+          "token.$": "$$.Task.Token"
+        }
+      },
       "TimeoutSeconds": 3600,
       "ResultPath": null,
-      "Catch": [{ "ErrorEquals": ["States.Timeout"], "ResultPath": null, "Next": "WriteHandover" }],
-      "Next": "WriteHandover"
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.Timeout"
+          ],
+          "ResultPath": null,
+          "Next": "WriteHandover"
+        }
+      ],
+      "Next": "WriteHandover",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ]
     },
     "WriteHandover": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke",
-      "Parameters": { "FunctionName": "${DispatchFn}", "Payload": { "step": "handover", "incidentId.$": "$.incidentId" } },
+      "Parameters": {
+        "FunctionName": "${DispatchFn}",
+        "Payload": {
+          "step": "handover",
+          "incidentId.$": "$.incidentId"
+        }
+      },
       "ResultPath": null,
-      "Retry": [{ "ErrorEquals": ["States.ALL"], "IntervalSeconds": 2, "MaxAttempts": 2 }],
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        },
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2
+        }
+      ],
       "Next": "Close"
     },
     "Close": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke",
-      "Parameters": { "FunctionName": "${DispatchFn}", "Payload": { "step": "close", "incidentId.$": "$.incidentId" } },
+      "Parameters": {
+        "FunctionName": "${DispatchFn}",
+        "Payload": {
+          "step": "close",
+          "incidentId.$": "$.incidentId"
+        }
+      },
       "ResultPath": null,
-      "End": true
+      "End": true,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ]
     }
   }
 }

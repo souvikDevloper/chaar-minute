@@ -152,15 +152,16 @@ async function createDemoIncident(e: Event) {
   const b = body(e);
   const loc = b.lat ? readPoint(b) : { lat: 22.5550, lng: 88.3480 }; // default: a park in central Kolkata
   const { incidentId, s, place } = await newIncident(loc, b, true);
-  const bots: [string, number, number, "ignore" | "decline" | "accept", boolean][] = [
+  // [name, metres away, bearing°, behaviour, certified, seconds before answering]
+  const bots: [string, number, number, "ignore" | "decline" | "accept", boolean, number?][] = [
     ["Riya (sim)", 230, 40, "ignore", true],
     ["Imran (sim)", 300, 160, "decline", false],
-    ["Ananya (sim)", 420, 250, "accept", true],
-    ["Kabir (sim)", 520, 330, "accept", false],
+    ["Ananya (sim)", 420, 250, "accept", true, 6],
+    ["Kabir (sim)", 520, 330, "accept", false, 9],
     ["Meera (sim)", 760, 20, "ignore", true],
     ["Dev (sim)", 950, 200, "ignore", false],
   ];
-  const items: Volunteer[] = bots.map(([name, dist, bearing, behaviour, certified], i) => {
+  const items: Volunteer[] = bots.map(([name, dist, bearing, behaviour, certified, delayS], i) => {
     const rad = (bearing * Math.PI) / 180;
     const base = {
       lat: loc.lat + (dist * Math.cos(rad)) / 111320,
@@ -169,9 +170,9 @@ async function createDemoIncident(e: Event) {
     const id = `bot-${incidentId}-${i}`;
     return {
       PK: `VOL#${id}`, SK: "PROFILE", volunteerId: id, name, onDuty: true, base, certified,
-      isBot: true, botBehaviour: behaviour, demoIncidentId: incidentId,
+      isBot: true, botBehaviour: behaviour, botDelayS: delayS, demoIncidentId: incidentId,
       GSI1PK: `DUTY#${geohash(base)}`, GSI1SK: id, createdAt: now(), ttl: ttlDays(1),
-    } as Volunteer & { botBehaviour: string };
+    } as Volunteer & { botBehaviour: string; botDelayS?: number };
   });
   await batchPut(items as unknown as Record<string, unknown>[]);
   const executionArn = await startDispatch(incidentId);
