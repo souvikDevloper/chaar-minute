@@ -1,8 +1,16 @@
 # Chaar Minute · चार मिनट
 
+[![CI](https://github.com/souvikDevloper/chaar-minute/actions/workflows/ci.yml/badge.svg)](https://github.com/souvikDevloper/chaar-minute/actions/workflows/ci.yml) ![Live on AWS ap-south-1](https://img.shields.io/badge/live-AWS%20ap--south--1-ff9900) ![MIT](https://img.shields.io/badge/licence-MIT-blue)
+
+![Chaar Minute: one tap, a neighbour on foot, a voice that never stops](web/public/icons/og-v2.png)
+
 **Winter is when hearts stop most, and when help arrives slowest. Chaar Minute closes the four minutes in between.**
 
 One tap finds the CPR-trained neighbour who can *walk* to a cardiac arrest first, ranked by real walking time. A live Hindi voice coach keeps the bystander's hands moving until that neighbour arrives.
+
+| **1.3 s** | **1.6 s** | **100 / 100** |
+|:--:|:--:|:--:|
+| SOS → real volunteer alerted | to the coach's first Hindi words | emergencies at once, 1,000 volunteers, none lost |
 
 **Live:** https://d25i0i5c2snk7t.cloudfront.net  ·  **Judge mode (no login):** https://d25i0i5c2snk7t.cloudfront.net/judge  ·  **Demo video:** _link added at submission_
 
@@ -169,7 +177,7 @@ TABLE=... LOAD_KEY=... node scripts/scale.mjs 100 1000   # scale test (key deriv
 - Icons: drawn by hand for this project (inline SVG), no icon library.
 - Maps: Amazon Location Service. Attribution is shown on every map.
 - Libraries: React, React Router, MapLibre GL JS (BSD-3), MQTT.js, qrcode, ws and the AWS SDK for JavaScript.
-- Icons were drawn for this project. Emoji are system glyphs.
+- Emoji are system glyphs.
 - Coaching content: Indian Resuscitation Council, *Compression-Only Life Support* guideline (2017, [PMC5702999](https://pmc.ncbi.nlm.nih.gov/articles/PMC5702999/)). Chaar Minute is not a medical device and does not replace 108.
 
 Code: [MIT](LICENSE).
