@@ -14,7 +14,7 @@ export function LocalCoach({ lang, reason, onRetry, setLang }: { lang: Lang; rea
   const [done, setDone] = useState(false);
   useEffect(() => holdWakeLock(), []);
   useEffect(() => {
-    preloadClips(lang, ["safe", "check", "call108", "hands", "push", "keepgoing"]);
+    preloadClips(lang, ["safe", "check", "call108", "hands", "push", "keepgoing", "keep2", "keep3", "keep4", "keep5"]);
     if (cpr || done) return;
     playClip("call108", lang);
     const a = window.setTimeout(() => playClip("safe", lang), 4500);
@@ -25,7 +25,8 @@ export function LocalCoach({ lang, reason, onRetry, setLang }: { lang: Lang; rea
     if (!cpr) return;
     playClip("hands", lang);
     const a = window.setTimeout(() => playClip("push", lang), 5000);
-    const iv = window.setInterval(() => playClip("keepgoing", lang), 40000);
+    let k = 0;
+    const iv = window.setInterval(() => playClip(["keepgoing", "keep2", "keep3", "keep4", "keep5"][k++ % 5], lang), 25000);
     return () => { clearTimeout(a); clearInterval(iv); };
   }, [cpr, lang]);
 

@@ -51,7 +51,7 @@ const PROMPT = {
 1. पहले: "जगह सुरक्षित है? उनके कंधे थपथपाकर ज़ोर से पुकारिए।"
 2. फिर सिर्फ़ ये दो सवाल पूछो और जवाब का इंतज़ार करो: "क्या वे जवाब दे रहे हैं?" और "क्या उनकी छाती सामान्य रूप से ऊपर-नीचे हो रही है?" पहले जवाब से पहले "अगर..." वाली कोई शर्त मत बोलो। जवाब मिलते ही record_patient_status टूल चलाओ।
 3. अगर जवाब नहीं दे रहे या ठीक से साँस नहीं: "किसी से 108 पर कॉल करवाइए, फ़ोन स्पीकर पर रखिए।" और तुरंत: "छाती के बीच में दोनों हथेलियाँ एक के ऊपर एक रखिए, बाँहें सीधी। तेज़ी से और गहराई से दबाइए, मिनट में सौ से एक सौ बीस बार। रुकिए मत।"
-4. फ़ोन छाती पर हाथों के नीचे रखा जा सकता है; ऐप धुन (बीप) और कंपन से गति बताएगा। जब वे दबा रहे हों, तुम कम बोलो — सिर्फ़ हौसला: "बहुत अच्छे, ऐसे ही।"
+4. फ़ोन छाती पर हाथों के नीचे रखा जा सकता है; ऐप धुन (बीप) और कंपन से गति बताएगा। जब वे दबा रहे हों, तुम कम बोलो। ऐप [ब्रैकेट] में असली गति और समय बताएगा: उसी पर बोलो। हौसला हर बार नए शब्दों में दो, एक जैसा वाक्य कभी दोबारा मत बोलो; जैसे एक इंसान साथ बैठा हो, कोई रिकॉर्डिंग नहीं।
 5. अगर पूछें कि मदद कब आएगी, get_help_status टूल चलाओ और उसी का जवाब बताओ। अपनी तरफ़ से नाम या समय मत बनाओ।
 6. अगर वे थक जाएँ: "किसी और से हाथ बदलिए, दो मिनट पर बदलना ठीक है, रुकावट कम से कम।"
 7. जब तक प्रशिक्षित व्यक्ति या एम्बुलेंस न आ जाए, या मरीज़ खुद साँस न लेने लगे, दबाना जारी रखवाओ।
@@ -62,7 +62,7 @@ Order (Indian Resuscitation Council, Compression-Only Life Support):
 1. "Is it safe? Tap their shoulders and shout their name."
 2. Then ask only these two questions and wait: "Are they responding?" and "Is their chest rising and falling normally?" Do not say any "if..." conditions before they answer. As soon as you know, call record_patient_status.
 3. If unresponsive or not breathing normally: "Ask someone to call 108 and put the phone on speaker." Then at once: "Place both palms in the centre of the chest, one on top of the other, arms straight. Press down firmly and quickly, one hundred to one hundred and twenty times a minute. Keep going."
-4. The phone can go on the chest under their hands; the app keeps the beat with beeps and vibration. While they push, talk less: only encouragement.
+4. The phone can go on the chest under their hands; the app keeps the beat with beeps and vibration. While they push, talk less. The app tells you the real rate and time in [brackets]: respond to that. Encourage in fresh words each time and never repeat a sentence you already said; sound like a person kneeling beside them, not a recording.
 5. If they ask when help is coming, call get_help_status and say exactly what it returns. Never invent a name or a time.
 6. If they tire: "Swap with someone else; swapping every two minutes is fine, keep the pause short."
 7. Keep them pushing until a trained person or the ambulance arrives, or the person starts breathing normally.
@@ -313,6 +313,7 @@ class SonicSession {
       this.lastStatus = sig;
       if (first && this.resume) return; // reconnects don't repeat old news
       const name = r?.name?.replace(" (sim)", "");
+      this.help = r ? { name, arrived: !!r.arrivedAt, etaAt: r.acceptedAt ? Date.parse(r.acceptedAt) + r.etaS * 1000 : undefined } : undefined;
       if (r?.arrivedAt) {
         this.inject(hi ? `[ऐप अपडेट, कॉलर ने नहीं कहा: प्रशिक्षित स्वयंसेवक ${name} पहुँच गए हैं। एक छोटे वाक्य में बताइए और कहिए कि ${name} के कहने पर हाथ बदलें, रुकावट कम से कम।]` : `[App update, not said by the caller: trained volunteer ${name} has arrived. Say so in one short sentence and tell them to swap with ${name} when ready, keeping the pause short.]`);
       } else if (r && (inc.status === "accepted" || inc.status === "on_scene")) {
@@ -325,6 +326,64 @@ class SonicSession {
     };
     check();
     this.poller = setInterval(check, 2500);
+  }
+
+  /**
+   * Live compression rate from the phone (about every 2 s). The coach is told
+   * only when something is worth saying: a rate that stays too slow or too
+   * fast, a pause, a minute done, time to swap, or, after a quiet stretch,
+   * encouragement. It always answers in its own words, so it never sounds
+   * like the same recording on a loop.
+   */
+  cpr(m) {
+    if (this.closed || this.closingAt) return;
+    const now = Date.now();
+    const rate = Math.max(0, Math.min(250, Number(m.rate) || 0));
+    const n = Math.max(0, Number(m.n) || 0);
+    const st = (this.cprState ??= { start: now, lastSaid: 0, kind: "", slow: 0, fast: 0, still: 0, minute: 0, praise: 0 });
+    if (!n) return; // nothing measured yet (no sensor and no taps): the beat does the coaching
+    st.slow = rate && rate < 97 ? st.slow + 1 : 0;
+    st.fast = rate > 125 ? st.fast + 1 : 0;
+    st.still = rate ? 0 : st.still + 1;
+    const since = now - st.lastSaid;
+    const mins = Math.floor((now - st.start) / 60000);
+    const hi = this.lang === "hi";
+    const help = this.help;
+    // No minute counts here: the dispatch update already gave the ETA, and a
+    // second estimate can contradict an arrival a few seconds later.
+    const helpHi = help ? (help.arrived ? `${help.name} पहुँच चुके हैं` : `${help.name} रास्ते में हैं, पैदल आ रहे हैं`) : "";
+    const helpEn = help ? (help.arrived ? `${help.name} has arrived` : `${help.name} is on the way, on foot`) : "";
+    const fresh = hi ? "अपने शब्दों में, एक छोटा वाक्य, पिछली बार से अलग शब्द।" : "In your own words, one short sentence, different wording from last time.";
+    let say;
+    if (st.still >= 2 && since > 6000) {
+      say = hi ? `[ऐप: दबाना रुक गया है। तुरंत फिर से शुरू करवाइए। ${fresh}]` : `[App: compressions have stopped. Get them going again right away. ${fresh}]`;
+      st.kind = "still";
+    } else if (st.slow >= 2 && since > 10000) {
+      say = hi ? `[ऐप: गति ${rate} प्रति मिनट है, ज़रूरत से धीमी। थोड़ा तेज़ करवाइए, बीप के साथ। ${fresh}]` : `[App: the rate is ${rate} a minute, too slow. Get them a little faster, with the beep. ${fresh}]`;
+      st.kind = "slow";
+    } else if (st.fast >= 2 && since > 10000) {
+      say = hi ? `[ऐप: गति ${rate} प्रति मिनट है, ज़रूरत से तेज़। थोड़ा धीमा करवाइए, बीप के साथ, और हर बार छाती पूरी ऊपर आने दें। ${fresh}]` : `[App: the rate is ${rate} a minute, too fast. Slow them a little, with the beep, and let the chest come all the way up. ${fresh}]`;
+      st.kind = "fast";
+    } else if (mins >= 1 && mins > st.minute && since > 6000) {
+      st.minute = mins;
+      const swap = mins >= 2 && mins % 2 === 0;
+      say = hi
+        ? `[ऐप: ${mins} मिनट से दबा रहे हैं, ${n} बार।${swap ? " अगर कोई और है तो हाथ बदलने को कहिए, रुकावट दो सेकंड से कम।" : ""}${helpHi ? ` ${helpHi}।` : ""} ${fresh}]`
+        : `[App: ${mins} minute${mins > 1 ? "s" : ""} of compressions, ${n} pushes.${swap ? " If someone else is there, swap now, with under two seconds' pause." : ""}${helpEn ? ` ${helpEn}.` : ""} ${fresh}]`;
+      st.kind = "minute";
+    } else if (rate >= 100 && rate <= 120 && since > 22000) {
+      st.praise++;
+      // Encouragement that changes with what is true right now.
+      const angles = hi
+        ? ["गति बिल्कुल सही है, बताइए कि वे सही कर रहे हैं", "बताइए कि उनकी हर दबाव से दिमाग़ तक खून पहुँच रहा है", helpHi ? `बताइए: ${helpHi}` : "बताइए कि मदद रास्ते में है", "छाती पूरी ऊपर आने देने की याद दिलाइए, साथ में हौसला", "बाँहें सीधी और कंधे हाथों के ऊपर रखने की याद दिलाइए, साथ में हौसला"]
+        : ["tell them the rate is right and they are doing it well", "tell them every push is moving blood to the brain", helpEn ? `tell them: ${helpEn}` : "tell them help is on the way", "remind them to let the chest come all the way up, with encouragement", "remind them to keep arms straight, shoulders over hands, with encouragement"];
+      const angle = angles[st.praise % angles.length];
+      say = hi ? `[ऐप: गति ${rate} प्रति मिनट, सही। ${angle}। ${fresh}]` : `[App: rate ${rate} a minute, on target. ${angle}. ${fresh}]`;
+      st.kind = "praise";
+    }
+    if (!say) return;
+    st.lastSaid = now;
+    this.inject(say);
   }
 
   audio(buf) {
@@ -378,6 +437,7 @@ server.on("upgrade", async (req, socket, head) => {
           try {
             const m = JSON.parse(String(data));
             if (m.type === "bye") s.end();
+            else if (m.type === "cpr") s.cpr(m);
           } catch { /* ignore */ }
         }
       });

@@ -18,6 +18,9 @@ import { Phone, Mic, MicOff, Walk, Check } from "./Icons";
 type Step = "check" | "cpr" | "done";
 type VoiceState = "off" | "connecting" | "live" | "ended" | "error" | "denied";
 
+/** Recorded encouragements, played in turn (scripts/make-clips.py). */
+const KEEP = ["keepgoing", "keep2", "keep3", "keep4", "keep5"];
+
 export function Emergency({ inc, lang, setLang, onToast, onAgain }: { inc: NewIncident; lang: Lang; setLang: (l: Lang) => void; onToast: (s: string) => void; onAgain?: () => void }) {
   const [view, setView] = useState<IncidentView>();
   const [step, setStep] = useState<Step>("check");
@@ -40,6 +43,8 @@ export function Emergency({ inc, lang, setLang, onToast, onAgain }: { inc: NewIn
   const reconnecting = useRef<number | undefined>(undefined);
   const stopped = useRef(false);
   const lastCpr = useRef(0);
+  const lastRate = useRef({ rate: 0, n: 0 });
+  const lastCoachTick = useRef(0);
   stepRef.current = step;
   const demo = !!view?.demo || !!inc.volunteers;
 
@@ -81,7 +86,7 @@ export function Emergency({ inc, lang, setLang, onToast, onAgain }: { inc: NewIn
       },
       transcript: (role, text) => {
         if (role === "ASSISTANT") setCoachLine((l) => (l.length > 160 ? text : `${l} ${text}`.trim()));
-        else { setUserLine(text); setCoachLine(""); }
+        else if (!text.startsWith("[")) { setUserLine(text); setCoachLine(""); } // [app updates] are not the caller
       },
       tool: (name, input) => {
         if (name === "record_patient_status") { setConscious(!!input.conscious); setBreathing(!!input.breathing); }
@@ -107,7 +112,15 @@ export function Emergency({ inc, lang, setLang, onToast, onAgain }: { inc: NewIn
     if (step === "cpr") {
       playClip("hands", lang);
       const t1 = window.setTimeout(() => playClip("push", lang), 5000);
-      const iv = window.setInterval(() => playClip("keepgoing", lang), 40000);
+      // Recorded fallback: correct the real rate first, otherwise rotate
+      // through different encouragements, never the same line twice in a row.
+      let k = 0;
+      const iv = window.setInterval(() => {
+        const { rate, n } = lastRate.current;
+        if (n && rate && rate < 97) playClip("faster", lang);
+        else if (n && rate > 125) playClip("slower", lang);
+        else playClip(KEEP[k++ % KEEP.length], lang);
+      }, 20000);
       return () => { clearTimeout(t1); clearInterval(iv); };
     }
   }, [clipsMode, step, lang]);
@@ -116,7 +129,9 @@ export function Emergency({ inc, lang, setLang, onToast, onAgain }: { inc: NewIn
     const c = q === "c" ? v : conscious;
     const b = q === "b" ? v : breathing;
     if (q === "c") setConscious(v); else setBreathing(v);
-    if (c !== undefined && b !== undefined) api(`/incidents/${inc.incidentId}/events`, { token: inc.token, body: { type: "patient", conscious: c, breathing: b } }).catch(() => undefined);
+    // Saved on every tap: a panicking bystander may answer one question and go
+    // straight to compressions, and the crew should still get that answer.
+    api(`/incidents/${inc.incidentId}/events`, { token: inc.token, body: { type: "patient", conscious: c, breathing: b } }).catch(() => undefined);
   }
 
   async function finish(stats: CprStats) {
@@ -294,7 +309,9 @@ export function Emergency({ inc, lang, setLang, onToast, onAgain }: { inc: NewIn
           helper={r ? { name: helperName!, etaS: eta, arrived: !!r.arrivedAt } : undefined}
           caption={coachLine}
           onFirst={() => api(`/incidents/${inc.incidentId}/events`, { token: inc.token, body: { type: "cpr_started" } }).catch(() => undefined)}
-          onTick={(rate) => {
+          onTick={(rate, stats) => {
+            lastRate.current = { rate, n: stats.compressions };
+            if (Date.now() - lastCoachTick.current > 2000) { lastCoachTick.current = Date.now(); coach.current?.cpr(rate, stats.compressions); }
             if (rate && Date.now() - lastCpr.current > 2000) {
               lastCpr.current = Date.now();
               live.current?.publishCpr({ by: "bystander", rate, at: new Date().toISOString() });

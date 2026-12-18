@@ -283,7 +283,10 @@ async function incidentEvent(e: Event, p: Record<string, string>) {
   const by = isResponder ? c!.name : "bystander";
   switch (type) {
     case "patient": {
-      const patient = { ...inc.patient, conscious: bool(b.conscious), breathing: bool(b.breathing) };
+      // Each answer is saved as it is given; a field not sent keeps its value.
+      const patient = { ...inc.patient };
+      if (typeof b.conscious === "boolean") patient.conscious = b.conscious;
+      if (typeof b.breathing === "boolean") patient.breathing = b.breathing;
       await patchIncident(inc.incidentId, { patient });
       await addEvent(inc.incidentId, "patient", { ...patient, by });
       await publishEvent(inc.incidentId, "patient", patient);
@@ -313,10 +316,6 @@ async function incidentEvent(e: Event, p: Record<string, string>) {
       throw new HttpError(400, "Unknown event type");
   }
   return { ok: true };
-}
-
-function bool(v: unknown) {
-  return typeof v === "boolean" ? v : undefined;
 }
 
 async function closeIncident(e: Event, p: Record<string, string>) {

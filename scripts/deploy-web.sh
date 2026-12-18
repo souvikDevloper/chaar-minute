@@ -14,5 +14,5 @@ aws s3 sync dist "s3://$BUCKET" --region $REGION --exclude "assets/*" --cache-co
 for f in index.html sw.js manifest.webmanifest; do
   aws s3 cp "dist/$f" "s3://$BUCKET/$f" --region $REGION --cache-control "no-cache" >/dev/null
 done
-aws cloudfront create-invalidation --distribution-id "$DIST" --paths "/index.html" "/sw.js" "/manifest.webmanifest" "/" >/dev/null
+aws cloudfront create-invalidation --distribution-id "$DIST" --paths "/*" >/dev/null
 echo "published to https://$(aws cloudfront get-distribution --id "$DIST" --query Distribution.DomainName --output text)"

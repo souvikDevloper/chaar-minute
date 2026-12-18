@@ -23,6 +23,12 @@ const AWS = [
   { h: "Trust", items: [["Verified Permissions", "Cedar: location visible only after accepting, only while open"], ["Cognito", "Volunteer accounts; bystanders need none"], ["Textract", "Reads CPR certificates to verify volunteers"]] },
 ];
 
+const SHOTS: [string, string, string, string][] = [
+  ["/shots/sos.webp", "01", "One button", "Hindi first. 108 one tap below it."],
+  ["/shots/cpr.webp", "02", "A beat to push to", "Sound, vibration and a pulse at 110/min. The phone counts."],
+  ["/shots/handover.webp", "03", "A note for the crew", "Times and facts from the log, in English and Hindi."],
+];
+
 export default function Home() {
   const [stats, setStats] = useState<Stats>();
   const [qr, setQr] = useState("");
@@ -116,6 +122,20 @@ export default function Home() {
         </section>
 
         <section className="section">
+          <div className="eyebrow">What the bystander sees</div>
+          <h2>Three screens. <span className="serif">Nothing to read.</span></h2>
+          <p className="muted" style={{ maxWidth: 640 }}>Someone panicking can't fill a form or read a paragraph. One button, then a beat to push to, then a note for the ambulance crew. Real screens from the live app.</p>
+          <div className="shots">
+            {SHOTS.map(([src, n, title, sub]) => (
+              <figure key={src} className="shot">
+                <img src={src} alt={`${title}: ${sub}`} loading="lazy" width={390} height={844} />
+                <figcaption><span className="mono">{n}</span><b>{title}</b><span>{sub}</span></figcaption>
+              </figure>
+            ))}
+          </div>
+        </section>
+
+        <section className="section">
           <div className="eyebrow">How it works · times from a real run</div>
           <h2>From tap to trained hands <span className="serif">in 74 seconds.</span></h2>
           <p className="sub">Measured on the live stack in judge mode, with simulated volunteers 400–950 m away walking at 8× speed.</p>
@@ -185,6 +205,7 @@ export default function Home() {
             </div>
           </div>
           <div style={{ marginTop: 10 }}>Fonts: Inter, Instrument Serif, Tiro Devanagari Hindi, Noto Sans Devanagari, JetBrains Mono (SIL OFL 1.1). Maps: Amazon Location Service.</div>
+          <div className="mono" style={{ marginTop: 10, opacity: .7 }}>Build {__BUILD__}</div>
         </footer>
       </main>
     </>

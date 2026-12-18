@@ -12,9 +12,16 @@ lines = {
     "faster":   ("थोड़ा तेज़।", "A bit faster."),
     "slower":   ("थोड़ा धीरे।", "A bit slower."),
     "keepgoing":("बहुत अच्छे, ऐसे ही। मदद आ रही है।", "Well done, keep going. Help is coming."),
+    # Five different encouragements, played in turn, never the same twice in a row.
+    "keep2":    ("सही चल रहा है। हर दबाव से दिमाग़ तक खून पहुँच रहा है।", "That's right. Every push is moving blood to the brain."),
+    "keep3":    ("रुकिए मत। छाती को हर बार पूरा ऊपर आने दीजिए।", "Don't stop. Let the chest come all the way back up each time."),
+    "keep4":    ("शाबाश। बाँहें सीधी, कंधे हाथों के ऊपर।", "Good work. Arms straight, shoulders over your hands."),
+    "keep5":    ("आप अकेले नहीं हैं, मदद रास्ते में है। दबाते रहिए।", "You're not alone, help is on the way. Keep pushing."),
     "swap":     ("थक गए हों तो किसी और से हाथ बदलिए, रुकावट कम से कम।", "If you're tired, swap with someone else. Keep the pause short."),
 }
+only = set(sys.argv[2:])  # optional: regenerate just these keys
 for key, (hi, en) in lines.items():
+    if only and key not in only: continue
     for lang, text, code in (("hi", hi, "hi-IN"), ("en", en, "en-IN")):
         r = polly.synthesize_speech(Engine="neural", VoiceId="Kajal", LanguageCode=code, OutputFormat="mp3", Text=text)
         (out / lang / f"{key}.mp3").write_bytes(r["AudioStream"].read())

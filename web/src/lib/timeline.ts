@@ -34,7 +34,11 @@ export function describe(e: IncidentEvent): { text: string; tone: string } {
     case "wave_timeout": return { text: `No answer in 20 s, moving to next wave`, tone: "" };
     case "accepted": return { text: `${n("name")} is going · ${mins(e.etaS)} · ${e.secondsFromSos}s after SOS`, tone: "green" };
     case "backup_accepted": return { text: `${n("name")} joins as backup`, tone: "green" };
-    case "patient": return { text: `Patient: ${e.conscious ? "responding" : "not responding"}, ${e.breathing ? "breathing" : "not breathing normally"}`, tone: "red" };
+    case "patient": {
+      const c = e.conscious === true ? "responding" : e.conscious === false ? "not responding" : "";
+      const b = e.breathing === true ? "breathing" : e.breathing === false ? "not breathing normally" : "";
+      return { text: `Patient: ${[c, b].filter(Boolean).join(", ") || "checked"}`, tone: "red" };
+    }
     case "cpr_started": return { text: `First compression ${e.secondsFromSos}s after SOS`, tone: "red" };
     case "arrived": return { text: `${n("name")} arrived · ${Math.floor(Number(e.secondsFromSos) / 60)}m ${Number(e.secondsFromSos) % 60}s after SOS`, tone: "green" };
     case "on_scene": return { text: "Trained hands on scene", tone: "green" };

@@ -50,4 +50,17 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 
-if ("serviceWorker" in navigator && import.meta.env.PROD) navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+// Service worker: always fetch a fresh sw.js, check for a new version on every
+// visit, and reload once when a new one takes over, so nobody is left on an
+// old build (an installed app or a long-open tab would otherwise keep it).
+if ("serviceWorker" in navigator && import.meta.env.PROD) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    // Never reload in the middle of an emergency or a practice session.
+    if (!hadController || reloaded || /^\/(sos|judge|room|practice)/.test(location.pathname)) return;
+    reloaded = true;
+    location.reload();
+  });
+  navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).then((r) => r.update()).catch(() => undefined);
+}

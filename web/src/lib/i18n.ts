@@ -34,6 +34,22 @@ export const T = {
 
 export function t(key: keyof typeof T, lang: Lang) { return T[key][lang]; }
 
+/** Several ways to say the same thing, so the screen doesn't read like a loop. */
+const VARIANTS: Record<"good" | "faster" | "slower", Record<Lang, string[]>> = {
+  good: {
+    hi: ["बहुत बढ़िया, ऐसे ही", "सही गति है, रुकिए मत", "आप सही कर रहे हैं", "हर दबाव खून पहुँचा रहा है", "बिल्कुल ठीक, लगातार रखिए", "शाबाश, यही रफ़्तार"],
+    en: ["Perfect, keep going", "Right on the beat", "You're doing this right", "Every push moves blood", "Steady, just like that", "Good rhythm, don't stop"],
+  },
+  faster: { hi: ["थोड़ा तेज़", "बीप के साथ, थोड़ा तेज़", "रफ़्तार बढ़ाइए"], en: ["A bit faster", "Faster, with the beep", "Pick up the pace"] },
+  slower: { hi: ["थोड़ा धीरे", "बीप के साथ, थोड़ा धीरे", "छाती पूरी ऊपर आने दें"], en: ["A bit slower", "Slow to the beep", "Let the chest come all the way up"] },
+};
+
+/** A line that changes every few seconds and never repeats back to back. */
+export function variant(key: keyof typeof VARIANTS, lang: Lang, slot: number) {
+  const list = VARIANTS[key][lang];
+  return list[((slot % list.length) + list.length) % list.length];
+}
+
 export function fmtEta(s: number, lang: Lang) {
   const m = Math.max(1, Math.round(s / 60));
   return `${m} ${T.minutes[lang]}`;

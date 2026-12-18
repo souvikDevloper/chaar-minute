@@ -1,14 +1,17 @@
 // Service worker: emergency push alerts for volunteers, and offline copies of
 // the SOS screen and recorded coaching lines (so the coach works without data).
-const CACHE = "cm-v3";
+const CACHE = "cm-v4";
 const CORE = ["/sos", "/manifest.webmanifest", "/icons/icon-192.png",
-  ...["hi", "en"].flatMap((l) => ["safe", "check", "call108", "hands", "push", "faster", "slower", "keepgoing", "swap"].map((c) => `/audio/${l}/${c}.mp3`))];
+  ...["hi", "en"].flatMap((l) => ["safe", "check", "call108", "hands", "push", "faster", "slower", "keepgoing", "keep2", "keep3", "keep4", "keep5", "swap"].map((c) => `/audio/${l}/${c}.mp3`))];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => Promise.all(CORE.map((u) => c.add(u).catch(() => undefined)))));
   self.skipWaiting();
 });
-self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+// Drop caches from older versions, then take over open pages at once.
+self.addEventListener("activate", (e) => e.waitUntil(
+  caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()),
+));
 
 self.addEventListener("fetch", (e) => {
   const u = new URL(e.request.url);

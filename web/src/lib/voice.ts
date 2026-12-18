@@ -91,6 +91,11 @@ export class VoiceCoach {
 
   setMuted(m: boolean) { this.muted = m; }
 
+  /** The measured compression rate, so the coach can react to what is really happening. */
+  cpr(rate: number, n: number) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: "cpr", rate, n }));
+  }
+
   stop() {
     try { this.ws?.send(JSON.stringify({ type: "bye" })); } catch { /* closed */ }
     this.ws?.close();

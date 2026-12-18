@@ -8,7 +8,7 @@ for b in "/c/Program Files/Google/Chrome/Application/chrome.exe" "/c/Program Fil
   [ -z "$BROWSER" ] && [ -n "$b" ] && [ -x "$b" ] && BROWSER="$b"
 done
 SRC="$(cd og && pwd -W 2>/dev/null || pwd)/og.html"
-OUT="$(cd public/icons && pwd -W 2>/dev/null || pwd)/og.png"
+OUT="$(cd public/icons && pwd -W 2>/dev/null || pwd)/og-v2.png"
 "$BROWSER" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
   --window-size=1200,630 --virtual-time-budget=3000 --screenshot="$OUT" "file:///$SRC" 2>/dev/null
 echo "wrote $OUT"

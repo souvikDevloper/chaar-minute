@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CompressionDetector, cue, BAND, type CprStats } from "../lib/cpr";
 import { Metronome, motionPermission } from "../lib/rhythm";
-import { t, fmtClock, type Lang } from "../lib/i18n";
+import { t, variant, fmtClock, type Lang } from "../lib/i18n";
 
 export function Rhythm({ lang, onFirst, onTick, onSwap, onEnd, endLabel, practice, tapHint, helper, caption }: {
   lang: Lang;
@@ -97,7 +97,8 @@ export function Rhythm({ lang, onFirst, onTick, onSwap, onEnd, endLabel, practic
     return measured ? st : { ...st, durationS: Math.round((Date.now() - t0.current) / 1000) };
   };
   const c = measured ? cue(rate) : "good";
-  const cueText = !measured ? t("push", lang) : c === "start" ? t("start", lang) : t(c, lang);
+  // The line changes every 6 s while the advice stays the same.
+  const cueText = !measured ? t("push", lang) : c === "start" ? t("start", lang) : variant(c, lang, Math.floor(secs / 6));
   const pct = Math.min(100, Math.max(0, ((rate - 60) / (160 - 60)) * 100));
   const R = 47;
   const prog = ((beat % 30) / 30) * 2 * Math.PI * R;
