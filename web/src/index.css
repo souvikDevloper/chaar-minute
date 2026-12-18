@@ -19,7 +19,7 @@
   --text: #f5f4f2;
   --soft: #c9c7c3;
   --muted: #8d8b88;
-  --dim: #5d5b58;
+  --dim: #84817c;
   --red: #ff3d2e;
   --red2: #ff7a45;
   --rose: #ff5a6e;
@@ -313,10 +313,13 @@ img, svg { max-width: 100%; }
 @media (max-width: 1100px) { .checklist { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .judge { display: grid; grid-template-columns: 392px minmax(0, 1fr); gap: 14px; padding: 0 14px 14px; }
 .judge .room { padding: 0; height: calc(100svh - 64px - 74px); }
-.phone { width: 100%; max-width: 392px; height: calc(100svh - 64px - 74px); min-height: 640px; border-radius: 46px; border: 9px solid #1b1b22; box-shadow: 0 50px 120px -40px rgba(255,61,46,.45), 0 0 0 1px #2c2c36, inset 0 0 0 1px #000; overflow: hidden; position: relative; background: var(--bg); }
+.phone { width: 100%; max-width: 392px; height: calc(100svh - 64px - 74px); min-height: 520px; border-radius: 46px; border: 9px solid #1b1b22; box-shadow: 0 50px 120px -40px rgba(255,61,46,.45), 0 0 0 1px #2c2c36, inset 0 0 0 1px #000; overflow: hidden; position: relative; background: var(--bg); }
 .phone::before { content: ""; position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: 92px; height: 24px; border-radius: 20px; background: #000; z-index: 60; }
-.phone > .inner { position: absolute; inset: 0; overflow: auto; scrollbar-width: none; padding-top: 18px; }
-.phone .rhythm, .phone .dock { position: absolute; }
+.phone > .inner { position: absolute; inset: 0; overflow: auto; scrollbar-width: none; }
+/* The frame is the containing block for the fixed coach bar and CPR screen,
+   so they stay put while the content scrolls (absolute ones scrolled with it). */
+.phone { transform: translateZ(0); }
+.phone .emg-head { padding-top: 34px; }
 .phone .emg { min-height: 100%; }
 .phone .beat { width: min(62%, 240px); }
 .phone .beat .num b { font-size: 64px; }
@@ -336,8 +339,9 @@ img, svg { max-width: 100%; }
   .judge[data-tab="phone"] .room-wrap { display: none; }
   .phone { max-width: none; height: auto; min-height: 0; border: 0; border-radius: 0; box-shadow: none; overflow: visible; }
   .phone::before { display: none; }
-  .phone > .inner { position: static; overflow: visible; padding-top: 0; }
-  .phone .rhythm, .phone .dock { position: fixed; }
+  .phone > .inner { position: static; overflow: visible; }
+  .phone { transform: none; }
+  .phone .emg-head { padding-top: 12px; }
   .checklist { display: none; }
 }
 
@@ -394,3 +398,14 @@ body:has(.judge) .nav-in { max-width: none; }
 .pstep { display: grid; grid-template-columns: 44px 1fr; gap: 14px; align-items: start; }
 .pstep .n { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; font-weight: 800; font-size: 18px; background: rgba(255,61,46,.1); border: 1px solid rgba(255,61,46,.3); color: #ff8f80; }
 .addr .addr-line { font-size: 19px; font-weight: 750; line-height: 1.3; margin-top: 4px; letter-spacing: -0.01em; }
+
+/* End-of-emergency recap */
+.recap { padding: 18px; border-color: rgba(255,90,60,.28); background: linear-gradient(180deg, rgba(255,59,47,.06), rgba(255,255,255,.02) 40%); }
+.recap .tl { font-size: 13.5px; padding: 5px 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-size: 11.5px; font-weight: 650; padding: 4px 9px; border-radius: 999px; background: rgba(255,153,0,.08); border: 1px solid rgba(255,153,0,.28); color: #ffb54d; }
+/* Phones: hero actions as full-width, equal buttons */
+@media (max-width: 560px) {
+  .hero .row.wrapflex > .btn.lg, .hero .row.wrapflex > a.btn.lg { flex: 1 1 100%; justify-content: center; }
+  .hero .row.wrapflex > .seg { flex: 1 1 100%; display: grid; grid-template-columns: 1fr 1fr; }
+}

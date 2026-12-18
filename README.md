@@ -12,6 +12,7 @@ One tap finds the CPR-trained neighbour who can *walk* to a cardiac arrest first
 > 3. Watch the right side. Step Functions offers the two nearest by walking time. One ignores, one declines, the next wave accepts, and you see the volunteer walk the real road route on the map.
 > 4. Tap **Start compressions** and feel the beat. On a phone lying on a pillow, the accelerometer counts your pushes.
 > 5. Press **Ambulance here**. Nova 2 Lite writes a bilingual handover note from the logged facts only.
+> 6. The phone then replays what just happened, second by second, with the AWS service behind each step.
 
 ---
 
@@ -58,7 +59,7 @@ flowchart LR
 | **Step Functions** | The dispatch engine. It ranks volunteers, then offers waves of two with `waitForTaskToken`: a 20 s timeout moves to the next wave, and a whole wave declining fails fast. If nobody is near, it widens to 4 km. After that it waits for arrival (re-dispatching if overdue), waits for close, and writes the handover. | [`infra/dispatch.asl.json`](infra/dispatch.asl.json), [`dispatch.ts`](backend/src/handlers/dispatch.ts) |
 | **Amazon Location** | `CalculateRouteMatrix` (pedestrian) ranks by walking time, with a guard for missing footpaths. `CalculateRoutes` draws the accepted volunteer's walking route on both phones. `ReverseGeocode` names the place for the 108 call. Map tiles come through an API key. | [`geo.ts`](backend/src/lib/geo.ts), [`aws.ts`](backend/src/lib/aws.ts) |
 | **Bedrock · Nova 2 Sonic** | A live Hindi/English voice coach over a bidirectional stream. It has two tools: `record_patient_status` writes to DynamoDB and IoT, and `get_help_status` reads the live ETA, so it never invents a helper's name or a time. | [`voice/server.mjs`](voice/server.mjs) |
-| **Bedrock · Nova 2 Lite + Guardrails** | Writes the bilingual handover note from logged facts. Guardrails deny diagnosis and drug advice, and any number not present in the facts discards the note. | [`dispatch.ts`](backend/src/handlers/dispatch.ts) |
+| **Bedrock · Nova 2 Lite + Guardrails** | Writes the bilingual handover note from logged facts. Guardrails deny diagnosis and drug advice. The note is checked: any number not in the facts, or a word half in Latin and half in Devanagari, discards it (one retry, then a plain template). The model never sees the place name: it writes `{PLACE}` and the server puts the exact name back, so "Maidan" can't come back as "मीडान". | [`dispatch.ts`](backend/src/handlers/dispatch.ts) |
 | **Verified Permissions (Cedar)** | A volunteer's live location exists only after they accept, and the patient's location is visible only to accepted responders while the incident is open. Every decision is logged and shown in the console. | [`template.yaml`](infra/template.yaml) (policies), [`cedar.ts`](backend/src/lib/cedar.ts) |
 | **IoT Core** | MQTT over WebSocket, with presigned URLs scoped by an STS session policy to one incident's topics: events, live position and CPR rate. | [`iot.ts`](backend/src/lib/iot.ts), [`live.ts`](web/src/lib/live.ts) |
 | **ECS Fargate + ALB** | Hosts the long-lived voice WebSocket. The ALB only accepts CloudFront's prefix list plus a secret origin header. The image is built in **CodeBuild** and stored in **ECR**. | [`template.yaml`](infra/template.yaml), [`build.yaml`](infra/build.yaml) |

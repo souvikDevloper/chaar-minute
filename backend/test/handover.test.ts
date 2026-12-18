@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { handoverFacts, factsNote, unsupportedNumbers } from "../src/handlers/dispatch.js";
+import { handoverFacts, factsNote, unsupportedNumbers, mixedScriptWords } from "../src/handlers/dispatch.js";
 import type { Incident } from "../src/lib/db.js";
 
 const base = {
@@ -37,5 +37,10 @@ describe("number check", () => {
   });
   it("catches an invented number", () => {
     expect(unsupportedNumbers("Gave 120 compressions per minute", f)).toEqual(["120"]);
+  });
+
+  it("catches words half in Latin, half in Devanagari", () => {
+    expect(mixedScriptWords("बystander ने 10:54:51 बजे SOS दबाया।")).toEqual(["बystander"]);
+    expect(mixedScriptWords("पास खड़े व्यक्ति ने SOS दबाया। Place: Maidan, Kolkata. स्थान: Maidan")).toEqual([]);
   });
 });

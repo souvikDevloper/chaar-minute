@@ -1,0 +1,72 @@
+<!doctype html>
+<!-- The link-preview card (1200x630). Rendered to public/icons/og.png by
+     scripts/make-og.sh with headless Chrome, using the site's own fonts. -->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face { font-family: Inter; src: url(../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2) format("woff2"); font-weight: 100 900; }
+  @font-face { font-family: Serif; src: url(../node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-italic.woff2) format("woff2"); font-style: italic; }
+  @font-face { font-family: Deva; src: url(../node_modules/@fontsource/noto-sans-devanagari/files/noto-sans-devanagari-devanagari-800-normal.woff2) format("woff2"); font-weight: 800; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1200px; height: 630px; overflow: hidden; background: #060608; }
+  body { font-family: Inter, sans-serif; color: #f4f4f6; position: relative; }
+  .glow { position: absolute; width: 760px; height: 760px; right: -170px; top: -80px; background: radial-gradient(circle, rgba(255, 60, 40, .28), rgba(255, 60, 40, 0) 62%); }
+  .grid { position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px); background-size: 40px 40px; mask-image: radial-gradient(circle at 78% 50%, #000 0, transparent 70%); }
+  .left { position: absolute; left: 72px; top: 64px; width: 640px; }
+  .brand { display: flex; align-items: center; gap: 12px; font-weight: 750; font-size: 24px; letter-spacing: -0.01em; }
+  .brand i { width: 14px; height: 14px; border-radius: 50%; background: #ff3b2f; box-shadow: 0 0 18px #ff3b2f; }
+  .brand span { font-family: Deva; font-weight: 800; color: #8b8b96; font-size: 20px; }
+  h1 { margin-top: 54px; font-size: 112px; line-height: .9; font-weight: 820; letter-spacing: -0.05em; }
+  h1 em { font-family: Serif; font-weight: 400; font-style: italic; letter-spacing: -0.02em; }
+  .hi { font-family: Deva; font-weight: 800; font-size: 82px; line-height: 1.2; color: #ff4a36; margin-top: 4px; }
+  p { margin-top: 18px; font-size: 26px; line-height: 1.38; color: #b6b6c0; letter-spacing: -0.01em; }
+  p b { color: #fff; font-weight: 650; }
+  .pills { position: absolute; left: 72px; bottom: 52px; display: flex; gap: 12px; }
+  .pill { font-size: 19px; font-weight: 600; padding: 10px 18px; border-radius: 999px; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.04); color: #d6d6de; }
+  .pill.live { color: #3ee69a; border-color: rgba(62,230,154,.35); background: rgba(62,230,154,.08); }
+  .pill.live::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #3ee69a; margin-right: 10px; vertical-align: 2px; }
+  svg { position: absolute; right: 34px; top: 70px; }
+  .lbl { font: 600 17px Inter; fill: #e8e8ee; }
+  .sub { font: 500 14px Inter; fill: #8b8b96; }
+</style>
+</head>
+<body>
+  <div class="glow"></div>
+  <div class="grid"></div>
+  <div class="left">
+    <div class="brand"><i></i>Chaar Minute <span>· चार मिनट</span></div>
+    <h1>Four <em>minutes.</em></h1>
+    <div class="hi">चार मिनट।</div>
+    <p>One tap finds the <b>CPR-trained neighbour who can walk there first</b>. A live Hindi voice coach keeps the bystander pushing until they arrive.</p>
+  </div>
+  <svg width="480" height="480" viewBox="0 0 480 480">
+    <defs>
+      <radialGradient id="core" cx="40%" cy="35%"><stop offset="0" stop-color="#ff7a5c" /><stop offset=".6" stop-color="#e3221a" /><stop offset="1" stop-color="#8f0a06" /></radialGradient>
+    </defs>
+    <circle cx="240" cy="240" r="226" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="1.5" />
+    <circle cx="240" cy="240" r="160" fill="none" stroke="rgba(255,255,255,.09)" stroke-width="1.5" stroke-dasharray="4 8" />
+    <circle cx="240" cy="240" r="94" fill="none" stroke="rgba(255,90,60,.28)" stroke-width="2" />
+    <text x="240" y="30" text-anchor="middle" class="sub">4 MIN WALK</text>
+    <text x="240" y="96" text-anchor="middle" class="sub">2 MIN WALK</text>
+    <!-- the walking route from Ananya, along the streets -->
+    <path d="M 96 352 L 150 352 L 150 292 L 214 292 L 214 252 L 240 240" fill="none" stroke="#3ee69a" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2 10" />
+    <circle cx="240" cy="240" r="40" fill="rgba(255,59,47,.18)" />
+    <circle cx="240" cy="240" r="24" fill="url(#core)" />
+    <!-- neighbours -->
+    <circle cx="96" cy="352" r="13" fill="#3ee69a" stroke="#06140d" stroke-width="3" />
+    <text x="72" y="392" class="lbl">Ananya</text><text x="72" y="412" class="sub">accepted · 4 min</text>
+    <circle cx="352" cy="132" r="11" fill="#ffb020" stroke="#140c00" stroke-width="3" />
+    <text x="372" y="128" class="lbl">Riya</text><text x="372" y="148" class="sub">alerted</text>
+    <circle cx="380" cy="318" r="11" fill="#ffb020" stroke="#140c00" stroke-width="3" />
+    <text x="400" y="314" class="lbl">Kabir</text><text x="400" y="334" class="sub">alerted</text>
+    <circle cx="122" cy="132" r="9" fill="#55555f" />
+    <circle cx="300" cy="420" r="9" fill="#55555f" />
+  </svg>
+  <div class="pills">
+    <span class="pill live">Live on AWS</span>
+    <span class="pill">Step Functions · Amazon Location · Nova 2 Sonic</span>
+    <span class="pill">Hindi + English</span>
+  </div>
+</body>
+</html>

@@ -11,7 +11,7 @@ const VOLS: V[] = [
   { id: "ananya", name: "Ananya", x: 112, y: 302 },
   { id: "kabir", name: "Kabir", x: 132, y: 92 },
   { id: "meera", name: "Meera", x: 338, y: 70 },
-  { id: "dev", name: "Dev", x: 52, y: 352 },
+  { id: "dev", name: "Dev", x: 352, y: 178 },
 ];
 // Ananya's walk follows the streets, not a straight line.
 const ROUTE = [{ x: 112, y: 302 }, { x: 112, y: 246 }, { x: 160, y: 246 }, { x: 160, y: 200 }, { x: 200, y: 200 }];

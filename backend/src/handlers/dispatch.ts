@@ -225,29 +225,46 @@ export function handoverFacts(inc: Incident) {
   };
 }
 
+const HANDOVER_PROMPT = [
+  "You write a handover note that a bystander shows to an ambulance crew in India. Use ONLY the facts given.",
+  "Always include, in this order: when SOS was pressed and the place; the patient's state at the start; when compressions started; how long CPR lasted and the measured rate if measured; when the first trained responder arrived.",
+  "Never invent, round or change a number. If a fact says 'not measured', say it was not measured; never turn it into 'no CPR'. Never say who did something unless a fact says so. Never diagnose or suggest drugs.",
+  "60 words maximum in English, then the same note in simple Hindi (Devanagari).",
+  "In the Hindi: write numbers and times with digits 0-9 (not Devanagari digits); use 'बेहोश' for unresponsive, 'मरीज़' for patient and 'पास खड़े व्यक्ति' for bystander; refer to the patient with the respectful plural (\'मरीज़ बेहोश थे\'), never as male or female; never mix Latin and Devanagari letters inside one word.",
+  "Write the place only as the placeholder {PLACE}, in both languages, exactly once each.",
+  "Plain sentences, no headings, no markdown.",
+].join(" ");
+
 async function handover(inc: Incident) {
   const facts = handoverFacts(inc);
   let text = "";
-  try {
-    const r = await bedrock.send(
-      new ConverseCommand({
-        modelId: process.env.NOVA_MODEL ?? "global.amazon.nova-2-lite-v1:0",
-        system: [{ text: "You write a handover note that a bystander shows to an ambulance crew in India. Use ONLY the facts given. Never invent, round or change a number. If a fact says 'not measured', say it was not measured; never turn it into 'no CPR'. Never say who did something unless a fact says so. Never diagnose or suggest drugs. In the Hindi, write numbers and times with digits 0-9 (not Devanagari digits) and use 'बेहोश' for unresponsive and 'मरीज़' for patient. 60 words maximum in English, then the same note in simple Hindi (Devanagari). Plain sentences, no headings, no markdown." }],
-        messages: [{ role: "user", content: [{ text: `Facts:\n${JSON.stringify(facts, null, 1)}` }] }],
-        inferenceConfig: { maxTokens: 400, temperature: 0.2 },
-        guardrailConfig: process.env.GUARDRAIL_ID ? { guardrailIdentifier: process.env.GUARDRAIL_ID, guardrailVersion: process.env.GUARDRAIL_VERSION ?? "DRAFT" } : undefined,
-      }),
-    );
-    text = r.output?.message?.content?.map((c) => c.text ?? "").join("").trim() ?? "";
-  } catch (err) {
-    logger.warn("Nova handover failed, using the facts only", { err: String(err) });
-  }
-  // Safety net: if the model wrote a number that isn't in the facts, drop its
-  // text. Compare as numbers so "8:50" matches "08:50".
-  const suspicious = unsupportedNumbers(text, facts);
-  if (suspicious.length) {
-    logger.warn("Handover text had numbers not in the facts; using facts only", { suspicious });
-    text = "";
+  // Up to two tries: a note with a number that is not in the facts, or a word
+  // half in Latin and half in Devanagari ("बystander"), is thrown away.
+  for (let attempt = 1; attempt <= 2 && !text; attempt++) {
+    try {
+      const r = await bedrock.send(
+        new ConverseCommand({
+          modelId: process.env.NOVA_MODEL ?? "global.amazon.nova-2-lite-v1:0",
+          system: [{ text: HANDOVER_PROMPT }],
+          // The model never sees the place name: it writes {PLACE} and we put the
+          // exact name back, so it can't mistransliterate it ("Maidan" → "मीडान").
+          messages: [{ role: "user", content: [{ text: `Facts:\n${JSON.stringify({ ...facts, Place: "{PLACE}" }, null, 1)}` }] }],
+          inferenceConfig: { maxTokens: 400, temperature: attempt === 1 ? 0.2 : 0 },
+          guardrailConfig: process.env.GUARDRAIL_ID ? { guardrailIdentifier: process.env.GUARDRAIL_ID, guardrailVersion: process.env.GUARDRAIL_VERSION ?? "DRAFT" } : undefined,
+        }),
+      );
+      text = (r.output?.message?.content?.map((c) => c.text ?? "").join("").trim() ?? "").replace(/\{\s*PLACE\s*\}/g, String(facts.Place));
+    } catch (err) {
+      logger.warn("Nova handover failed", { err: String(err), attempt });
+      break;
+    }
+    // Safety net: numbers must come from the facts ("8:50" matches "08:50").
+    const suspicious = unsupportedNumbers(text, facts);
+    const mixed = mixedScriptWords(text);
+    if (suspicious.length || mixed.length) {
+      logger.warn("Handover text failed the check", { suspicious, mixed, attempt });
+      text = "";
+    }
   }
   if (!text) text = factsNote(facts); // never leave the crew without a note
   await patchIncident(inc.incidentId, { handover: text, handoverFacts: facts });
@@ -261,6 +278,11 @@ export function unsupportedNumbers(text: string, facts: object) {
   const nums = (x: string) => (x.match(/\d+/g) ?? []).map((n) => String(Number(n)));
   const allowed = new Set([...nums(JSON.stringify(Object.values(facts))), "108"]); // values only: labels like "100–120/min" are not facts
   return nums(text).filter((n) => !allowed.has(n));
+}
+
+/** Words that mix Latin and Devanagari letters, e.g. "बystander". */
+export function mixedScriptWords(text: string) {
+  return (text.match(/[A-Za-z\u0900-\u097F]+/g) ?? []).filter((w) => /[A-Za-z]/.test(w) && /[\u0900-\u097F]/.test(w));
 }
 
 /** Plain template used when Nova is unavailable or its note failed the check. */

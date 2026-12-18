@@ -69,7 +69,7 @@ export default function Judge() {
           <button className={tab === "room" ? "on" : ""} onClick={() => setTab("room")}>Dispatch room · {done}/6</button>
         </div>
         <div className="judge" data-tab={tab}>
-          <div className="phone-wrap"><div className="phone"><div className="inner"><Emergency inc={inc} lang={lang} setLang={setLang} onToast={setToast} /></div></div></div>
+          <div className="phone-wrap"><div className="phone"><div className="inner"><Emergency inc={inc} lang={lang} setLang={setLang} onToast={setToast} onAgain={() => setInc(undefined)} /></div></div></div>
           <div className="room-wrap"><Room incidentId={inc.incidentId} token={inc.token} bots={inc.volunteers} /></div>
         </div>
         <Toast msg={toast} />

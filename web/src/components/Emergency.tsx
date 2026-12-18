@@ -12,12 +12,13 @@ import { holdWakeLock } from "../lib/wakelock";
 import { t, type Lang } from "../lib/i18n";
 import { MapView, type Mk } from "./MapView";
 import { Rhythm } from "./Rhythm";
+import { Recap } from "./Recap";
 import { Phone, Mic, MicOff, Walk, Check } from "./Icons";
 
 type Step = "check" | "cpr" | "done";
 type VoiceState = "off" | "connecting" | "live" | "ended" | "error" | "denied";
 
-export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; lang: Lang; setLang: (l: Lang) => void; onToast: (s: string) => void }) {
+export function Emergency({ inc, lang, setLang, onToast, onAgain }: { inc: NewIncident; lang: Lang; setLang: (l: Lang) => void; onToast: (s: string) => void; onAgain?: () => void }) {
   const [view, setView] = useState<IncidentView>();
   const [step, setStep] = useState<Step>("check");
   const [conscious, setConscious] = useState<boolean>();
@@ -260,6 +261,7 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
                 <div className="kpi"><b>{clock(view.cprStats.durationS)}</b><span>CPR time</span></div>
               </div>
             )}
+            <Recap view={view} lang={lang} demo={demo} onAgain={onAgain} />
             <div className="small dim center" lang={lang}>{lang === "hi" ? "आपने किसी की जान बचाने की कोशिश की। धन्यवाद।" : "You tried to save a life. Thank you."}</div>
           </div>
         )}
