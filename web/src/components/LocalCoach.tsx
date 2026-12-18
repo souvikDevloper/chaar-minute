@@ -8,8 +8,10 @@ import { holdWakeLock } from "../lib/wakelock";
 import { t, type Lang } from "../lib/i18n";
 import { Rhythm } from "./Rhythm";
 import { Phone } from "./Icons";
+import { rehearsal, rehearsalNote, rehearsalToast } from "../lib/rehearsal";
 
-export function LocalCoach({ lang, reason, onRetry, setLang }: { lang: Lang; reason: "offline" | "location" | "server"; onRetry: () => void; setLang: (l: Lang) => void }) {
+export function LocalCoach({ lang, reason, onRetry, setLang, onToast }: { lang: Lang; reason: "offline" | "location" | "server"; onRetry: () => void; setLang: (l: Lang) => void; onToast?: (s: string) => void }) {
+  const [rehearsing] = useState(rehearsal);
   const [cpr, setCpr] = useState(false);
   const [done, setDone] = useState(false);
   useEffect(() => holdWakeLock(), []);
@@ -49,7 +51,7 @@ export function LocalCoach({ lang, reason, onRetry, setLang }: { lang: Lang; rea
           <div className="step-title" style={{ fontSize: 22 }} lang={lang}>{why}</div>
           <div className="soft" style={{ marginTop: 6 }} lang={lang}>{lang === "hi" ? "अभी 108 पर कॉल करें। हम आपको बताते रहेंगे क्या करना है।" : "Call 108 now. We will keep telling you what to do."}</div>
         </div>
-        <a className="call108" href="tel:108"><Phone size={22} /> {t("call108", lang)} <small>· {t("speaker", lang)}</small></a>
+        <a className="call108" href={rehearsing ? undefined : "tel:108"} onClick={rehearsing ? () => onToast?.(rehearsalToast(lang)) : undefined} role="button"><Phone size={22} /> {t("call108", lang)} <small>· {rehearsing ? rehearsalNote(lang) : t("speaker", lang)}</small></a>
         {!done && (
           <div className="card step-card">
             <div className="step-title" lang={lang}>{t("step0", lang)}</div>

@@ -13,6 +13,7 @@ import { t, type Lang } from "../lib/i18n";
 import { MapView, type Mk } from "./MapView";
 import { Rhythm } from "./Rhythm";
 import { Recap } from "./Recap";
+import { rehearsal, rehearsalNote, rehearsalToast } from "../lib/rehearsal";
 import { Phone, Mic, MicOff, Walk, Check } from "./Icons";
 
 type Step = "check" | "cpr" | "done";
@@ -47,6 +48,7 @@ export function Emergency({ inc, lang, setLang, onToast, onAgain }: { inc: NewIn
   const lastCoachTick = useRef(0);
   stepRef.current = step;
   const demo = !!view?.demo || !!inc.volunteers;
+  const [rehearsing] = useState(rehearsal);
 
   const refresh = () => api<IncidentView>(`/incidents/${inc.incidentId}`, { token: inc.token }).then(setView).catch(() => undefined);
 
@@ -145,6 +147,7 @@ export function Emergency({ inc, lang, setLang, onToast, onAgain }: { inc: NewIn
   function call108() {
     setCalled(true);
     if (demo) onToast(lang === "hi" ? "डेमो: यहाँ 108 डायल होता" : "Demo: this would dial 108");
+    else if (rehearsing) onToast(rehearsalToast(lang));
   }
 
   const r = bestResponder(view?.responders ?? [], now);
@@ -231,8 +234,8 @@ export function Emergency({ inc, lang, setLang, onToast, onAgain }: { inc: NewIn
         )}
 
         {step === "check" && (
-          <a className="call108" href={demo ? undefined : "tel:108"} onClick={call108} role="button">
-            <Phone size={22} /> {t("call108", lang)} <small>· {t("speaker", lang)}</small>
+          <a className="call108" href={demo || rehearsing ? undefined : "tel:108"} onClick={call108} role="button">
+            <Phone size={22} /> {t("call108", lang)} <small>· {rehearsing && !demo ? rehearsalNote(lang) : t("speaker", lang)}</small>
           </a>
         )}
 

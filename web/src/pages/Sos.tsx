@@ -6,6 +6,7 @@ import { LocalCoach } from "../components/LocalCoach";
 import { t, type Lang } from "../lib/i18n";
 import { Toast, useToast, Brand } from "../components/Nav";
 import { Phone } from "../components/Icons";
+import { rehearsal, rehearsalNote, rehearsalToast } from "../lib/rehearsal";
 
 // The map, live stream and voice code load in the background, so the SOS button paints instantly on a slow phone.
 const Emergency = lazy(() => import("../components/Emergency").then((m) => ({ default: m.Emergency })));
@@ -19,6 +20,7 @@ export default function Sos() {
   const [toast, setToast] = useToast();
   const [local, setLocal] = useState<"offline" | "location" | "server">();
   const fix = useRef<GeolocationPosition | undefined>(undefined);
+  const [rehearsing] = useState(rehearsal);
 
   // Seconds matter: if location is already allowed, start the GPS now so the
   // tap does not wait for a cold fix.
@@ -65,7 +67,7 @@ export default function Sos() {
     }
   }
 
-  if (local && !inc) return <LocalCoach lang={lang} reason={local} setLang={setLang} onRetry={go} />;
+  if (local && !inc) return <><LocalCoach lang={lang} reason={local} setLang={setLang} onRetry={go} onToast={setToast} /><Toast msg={toast} /></>;
   if (inc) return <Suspense fallback={<div className="sos-screen muted">…</div>}><Emergency inc={inc} lang={lang} setLang={setLang} onToast={setToast} /><Toast msg={toast} /></Suspense>;
 
   return (
@@ -88,7 +90,7 @@ export default function Sos() {
         {err && <div className="card center ring-red" style={{ maxWidth: 400 }}>{err}</div>}
       </div>
       <div className="col" style={{ width: "100%", maxWidth: 440, gap: 10 }}>
-        <a className="call108" href="tel:108"><Phone size={22} /> {t("call108", lang)}</a>
+        <a className="call108" href={rehearsing ? undefined : "tel:108"} onClick={rehearsing ? () => setToast(rehearsalToast(lang)) : undefined} role="button"><Phone size={22} /> {t("call108", lang)}{rehearsing && <small>· {rehearsalNote(lang)}</small>}</a>
         <div className="small dim center" lang={lang}>
           {lang === "hi" ? "चार मिनट 108 की जगह नहीं लेता। दोनों एक साथ करें।" : "Chaar Minute does not replace 108. Do both."}
         </div>
