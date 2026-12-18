@@ -77,22 +77,27 @@ try {
   check(acc.status === 200 && acc.data.role === "primary", `Priya accepts: ${acc.data.role ?? acc.data.error}`);
   check((acc.data.route?.length ?? 0) > 1, `walking route from Amazon Location: ${acc.data.route?.length ?? 0} points`);
 
-  const back = await call(`/incidents/${incidentId}/respond`, { jwt: arjun.jwt, body: { decision: "accept", ...arjun.base } });
-  check(back.status === 200 && back.data.role === "backup", `Arjun accepts too and joins as ${back.data.role ?? back.data.error}`);
-
-  const seen = await call(`/incidents/${incidentId}`, { jwt: priya.jwt });
-  check(seen.status === 200 && !!seen.data.location, "after accepting, Priya can see the location");
-  const view = await call(`/incidents/${incidentId}`, { token });
-  check(view.data.responders?.length === 2 && view.data.responders.some((r) => r.route?.length > 1), `bystander sees ${view.data.responders?.length} responders, with route`);
-
   await call(`/incidents/${incidentId}/events`, { token, body: { type: "patient", conscious: false, breathing: false } });
   await call(`/incidents/${incidentId}/events`, { token, body: { type: "cpr_started" } });
-  const sceneV = await call(`/incidents/${incidentId}`, { jwt: priya.jwt });
-  check(sceneV.data.patient?.breathing === false && !!sceneV.data.firstCompressionAt, "Priya sees: not breathing, CPR started");
+  const seen = await call(`/incidents/${incidentId}`, { jwt: priya.jwt });
+  check(seen.status === 200 && !!seen.data.location, "after accepting, Priya can see the location");
+  check(seen.data.patient?.breathing === false && !!seen.data.firstCompressionAt, "Priya sees: not breathing, CPR started");
 
-  await sleep(3000);
-  const arr = await call(`/incidents/${incidentId}/arrived`, { jwt: priya.jwt, body: {} });
-  check(arr.status === 200, `Priya arrives (${arr.status})`);
+  // The race: Arjun joins as backup in the same instant Priya arrives (and
+  // she taps "I've arrived" twice, as the auto-arrival and the button can).
+  // Every change must survive.
+  const [back, arr, arr2] = await Promise.all([
+    call(`/incidents/${incidentId}/respond`, { jwt: arjun.jwt, body: { decision: "accept", ...arjun.base } }),
+    call(`/incidents/${incidentId}/arrived`, { jwt: priya.jwt, body: {} }),
+    call(`/incidents/${incidentId}/arrived`, { jwt: priya.jwt, body: {} }),
+  ]);
+  check(back.status === 200 && back.data.role === "backup", `Arjun joins as ${back.data.role ?? back.data.error}, at the same instant Priya arrives (${arr.status}, ${arr2.status})`);
+  const view = await call(`/incidents/${incidentId}`, { token });
+  const pr = view.data.responders?.find((r) => /Priya/.test(r.name));
+  const ar = view.data.responders?.find((r) => /Arjun/.test(r.name));
+  check(!!pr?.arrivedAt && !!ar && !ar.arrivedAt, "both kept: Priya arrived, Arjun on the way");
+  check((pr?.route?.length ?? 0) > 1 && (ar?.route?.length ?? 0) > 1, `both walking routes stored (${pr?.route?.length ?? 0} and ${ar?.route?.length ?? 0} points)`);
+  check(view.data.events.filter((e) => e.type === "arrived").length === 1, "arrival logged once despite the double tap");
   const onScene = await waitFor(async () => { const v = (await call(`/incidents/${incidentId}`, { token })).data; return v.status === "on_scene" && v; }, 10_000);
   check(!!onScene, "status on scene");
   const offersBefore = (onScene?.events ?? []).filter((e) => e.type === "offered").length;
@@ -110,6 +115,19 @@ try {
   console.log(`\n${done?.handover}\n`);
   const after = await call(`/incidents/${incidentId}`, { jwt: priya.jwt });
   check(after.status === 200 && !after.data.location, "after close, Priya keeps the record but not the location");
+
+  // ------------------------------------------------------------ certificate upload limits
+  const cert = await call("/me/certificate", { jwt: arjun.jwt, body: { contentType: "image/png" } });
+  const big = new FormData();
+  Object.entries(cert.data.fields ?? {}).forEach(([k, v]) => big.append(k, v));
+  big.append("file", new Blob([new Uint8Array(11 * 1024 * 1024)], { type: "image/png" }));
+  const bigUp = await fetch(cert.data.url, { method: "POST", body: big });
+  check(cert.status === 200 && bigUp.status === 400, `certificate upload over 10 MB refused by S3 (${bigUp.status})`);
+  const wrong = new FormData();
+  Object.entries(cert.data.fields ?? {}).forEach(([k, v]) => wrong.append(k, k === "Content-Type" ? "text/html" : v));
+  wrong.append("file", new Blob(["<h1>x</h1>"], { type: "text/html" }));
+  const wrongUp = await fetch(cert.data.url, { method: "POST", body: wrong });
+  check(wrongUp.status === 403, `upload with a different content type refused (${wrongUp.status})`);
 
   // ------------------------------------------------------------ B. drill
   console.log("B. Volunteer drill");

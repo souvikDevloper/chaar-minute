@@ -6,7 +6,7 @@ import { Nav } from "../components/Nav";
 import { Radar } from "../components/Radar";
 import { Arrow, Play } from "../components/Icons";
 
-interface Stats { volunteers: number; onDuty: number; practices: number; incidents: number; medianPracticeRate: number | null; practiceInBandPct: number | null }
+interface Stats { volunteers: number; onDuty: number; practices: number; incidents: number; runs?: number; medianPracticeRate: number | null; practiceInBandPct: number | null }
 
 const TIMELINE = [
   { t: "0:00", h: "One tap", p: "No login, no form. The phone sends GPS; the coach starts talking.", svc: "API Gateway · Lambda · DynamoDB" },
@@ -148,10 +148,14 @@ export default function Home() {
 
         <section className="section">
           <div className="grid g4">
-            <div className="card pad-sm"><div className="tiny muted">Volunteers on duty</div><div className="bignum" style={{ fontSize: 44, marginTop: 8 }}>{stats?.onDuty ?? "—"}</div></div>
-            <div className="card pad-sm"><div className="tiny muted">Practice sessions</div><div className="bignum" style={{ fontSize: 44, marginTop: 8 }}>{stats?.practices ?? "—"}</div></div>
-            <div className="card pad-sm"><div className="tiny muted">Practices in 100–120/min</div><div className="bignum" style={{ fontSize: 44, marginTop: 8 }}>{stats?.practiceInBandPct != null ? `${stats.practiceInBandPct}%` : "—"}</div></div>
-            <div className="card pad-sm"><div className="tiny muted">Voice coach first reply</div><div className="bignum" style={{ fontSize: 44, marginTop: 8 }}>1.6<span className="unit">s</span></div></div>
+            <div className="card pad-sm"><div className="tiny muted">Emergencies run on this stack</div><div className="bignum" style={{ fontSize: 44, marginTop: 8 }}>{stats?.runs ? stats.runs.toLocaleString("en-IN") : "—"}</div><div className="small dim" style={{ marginTop: 6 }}>Live count: judge mode, drills and tests, each end to end</div></div>
+            <div className="card pad-sm"><div className="tiny muted">Scale test, 17 Dec</div><div className="bignum" style={{ fontSize: 44, marginTop: 8 }}>100<span className="unit">/100</span></div><div className="small dim" style={{ marginTop: 6 }}>Emergencies started in 10 s with 1,000 volunteers on duty, all completed</div></div>
+            <div className="card pad-sm"><div className="tiny muted">Voice coach first reply</div><div className="bignum" style={{ fontSize: 44, marginTop: 8 }}>1.6<span className="unit">s</span></div><div className="small dim" style={{ marginTop: 6 }}>Nova 2 Sonic, Hindi, measured through CloudFront</div></div>
+            {stats?.practices ? (
+              <div className="card pad-sm"><div className="tiny muted">Practice sessions</div><div className="bignum" style={{ fontSize: 44, marginTop: 8 }}>{stats.practices}</div><div className="small dim" style={{ marginTop: 6 }}>{stats.practiceInBandPct != null ? `${stats.practiceInBandPct}% kept 100–120/min` : "Phones counting real pushes"}</div></div>
+            ) : (
+              <Link to="/practice" className="card pad-sm lift" style={{ display: "block", color: "inherit", textDecoration: "none" }}><div className="tiny muted">Practice</div><div className="bignum" style={{ fontSize: 44, marginTop: 8 }}>30<span className="unit">s</span></div><div className="small dim" style={{ marginTop: 6 }}>Try it: push on the beat and see your rate →</div></Link>
+            )}
           </div>
         </section>
 

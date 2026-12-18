@@ -15,7 +15,7 @@ export default function Practice() {
   function end(s: CprStats) {
     setRun(false);
     setRes(s);
-    if (s.compressions >= 10) api("/practice", { body: { medianRate: s.medianRate, inBandPct: s.inBandPct, durationS: s.durationS, compressions: s.compressions, device: navigator.userAgent.slice(0, 80) } }).catch(() => undefined);
+    if (s.compressions >= 10) api("/practice", { body: { medianRate: s.medianRate, inBandPct: s.inBandPct, durationS: s.durationS, compressions: s.compressions, source: s.source, device: navigator.userAgent.slice(0, 80) } }).catch(() => undefined);
   }
 
   return (

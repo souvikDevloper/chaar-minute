@@ -272,6 +272,7 @@ img, svg { max-width: 100%; }
 .beat { width: min(72vw, 340px, 42svh); aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; position: relative; flex: none; }
 .beat .core { position: absolute; inset: 13%; border-radius: 50%; background: radial-gradient(circle at 38% 30%, #ff7a5c, #e3221a 55%, #8f0a06); box-shadow: 0 0 80px var(--redglow), inset 0 -16px 36px rgba(0,0,0,.35), inset 0 6px 14px rgba(255,255,255,.2); transition: transform 90ms ease-out; }
 .beat.hit .core { transform: scale(.88); }
+.beat.tappable { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; user-select: none; }
 .beat .shock { position: absolute; inset: 13%; border-radius: 50%; border: 2px solid rgba(255,61,46,.7); opacity: 0; }
 .beat.hit .shock { animation: shock .5s ease-out; }
 .beat svg { position: absolute; inset: 0; transform: rotate(-90deg); }

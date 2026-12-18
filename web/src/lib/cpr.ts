@@ -30,6 +30,8 @@ export interface CprStats {
   inBandPct: number;
   handsOffS: number;
   switches: number;
+  /** How compressions were counted: the motion sensor, taps, or not at all. */
+  source?: "sensor" | "tap" | "none";
 }
 
 export const BAND = { min: 100, max: 120 };
@@ -51,6 +53,7 @@ export class CompressionDetector {
   private lastT = 0;
   private handsOffMs = 0;
   switches = 0;
+  private tapped = false;
 
   /** Feed one motion sample. Returns a Compression when one just completed. */
   push(s: Sample): Compression | undefined {
@@ -91,29 +94,47 @@ export class CompressionDetector {
       if (y < -th) {
         // one full swing = one compression
         this.state = "low";
-        const t = s.t;
-        const dt = this.lastCompression ? t - this.lastCompression : 0;
-        if (this.lastCompression && dt > 300 && dt < 1500) {
-          this.intervals.push(dt);
-          if (this.intervals.length > 6) this.intervals.shift();
-        } else if (dt >= PAUSE_MS) {
-          this.handsOffMs += dt - 545; // count the gap beyond one normal interval at 110/min
-          this.intervals = [];
-        }
-        if (dt === 0 || dt > 300) {
-          this.lastCompression = t;
-          const rate = this.intervals.length ? Math.round(60000 / median(this.intervals)) : 0;
-          const f = rate ? rate / 60 : 1.83;
-          const app = this.swingMax - this.swingMin; // peak-to-peak acceleration
-          const depthCm = Math.round(((app / 2) / (2 * Math.PI * f) ** 2) * 2 * 100 * 10) / 10;
-          done = { t, rate, depthCm };
-          this.compressions.push(done);
-        }
+        done = this.record(s.t, this.swingMax - this.swingMin); // peak-to-peak acceleration
         this.swingMin = y;
         this.swingMax = 0;
       }
     }
     return done;
+  }
+
+  /** Count one compression at time t. `app` (peak-to-peak acceleration)
+   *  gives a depth estimate; a tap has none. */
+  private record(t: number, app?: number): Compression | undefined {
+    const dt = this.lastCompression ? t - this.lastCompression : 0;
+    if (this.lastCompression && dt > 300 && dt < 1500) {
+      this.intervals.push(dt);
+      if (this.intervals.length > 6) this.intervals.shift();
+    } else if (dt >= PAUSE_MS) {
+      this.handsOffMs += dt - 545; // count the gap beyond one normal interval at 110/min
+      this.intervals = [];
+    }
+    if (dt !== 0 && dt <= 300) return undefined; // faster than 200/min: a bounce, not a push
+    this.lastCompression = t;
+    const rate = this.intervals.length ? Math.round(60000 / median(this.intervals)) : 0;
+    const f = rate ? rate / 60 : 1.83;
+    const depthCm = app === undefined ? 0 : Math.round(((app / 2) / (2 * Math.PI * f) ** 2) * 2 * 100 * 10) / 10;
+    const c = { t, rate, depthCm };
+    this.compressions.push(c);
+    return c;
+  }
+
+  /** A compression counted by hand: a tap or a key press with each push, for
+   *  laptops and phones without a motion sensor. Same rate and stats logic. */
+  tap(t: number): Compression | undefined {
+    if (!this.startT) this.startT = t;
+    this.lastT = Math.max(this.lastT, t);
+    this.tapped = true;
+    return this.record(t);
+  }
+
+  /** Advance the clock without a sample, so pauses show up in tap mode. */
+  tick(t: number) {
+    if (this.startT) this.lastT = Math.max(this.lastT, t);
   }
 
   /** Live rate: 0 when the hands have stopped. */
@@ -137,6 +158,7 @@ export class CompressionDetector {
       inBandPct: rates.length ? Math.round((inBand * 100) / rates.length) : 0,
       handsOffS: Math.round((this.handsOffMs + trailingPause) / 1000),
       switches: this.switches,
+      source: !this.compressions.length ? "none" : this.tapped ? "tap" : "sensor",
     };
   }
 }

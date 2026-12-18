@@ -68,6 +68,8 @@ export interface Incident {
   outcome?: string;
   patient?: { conscious?: boolean; breathing?: boolean; note?: string };
   responders: { volunteerId: string; name: string; acceptedAt: string; etaS: number; arrivedAt?: string; role: "primary" | "backup"; route?: [number, number][] }[];
+  /** Bumped on every responder change (see updateResponders). */
+  respondersV?: number;
   firstCompressionAt?: string;
   firstCompressionBy?: string;
   closedAt?: string;
@@ -85,15 +87,53 @@ export interface CprStats {
   inBandPct: number;
   handsOffS: number;
   switches: number;
+  /** Counted by the motion sensor, or by taps on the screen (no sensor). */
+  source?: "sensor" | "tap";
 }
 
 export const now = () => new Date().toISOString();
 export const ttlDays = (d: number) => Math.floor(Date.now() / 1000) + d * 86400;
 export const newId = () => randomUUID().replace(/-/g, "").slice(0, 12);
 
-export async function getIncident(id: string): Promise<Incident | undefined> {
-  const r = await ddb.send(new GetCommand({ TableName: TABLE, Key: { PK: `INC#${id}`, SK: "META" } }));
+export async function getIncident(id: string, consistent = false): Promise<Incident | undefined> {
+  const r = await ddb.send(new GetCommand({ TableName: TABLE, Key: { PK: `INC#${id}`, SK: "META" }, ConsistentRead: consistent }));
   return r.Item as Incident | undefined;
+}
+
+export type Responder = Incident["responders"][number];
+
+/** Change the responder list without losing a concurrent change. Accepts,
+ *  backups, routes and arrivals can land within the same second; each one
+ *  reads the list, applies `change`, and writes only if nobody wrote in
+ *  between (a version number), retrying otherwise. `change` returns the new
+ *  list plus any other fields to set, or undefined to leave it alone. */
+export async function updateResponders(
+  id: string,
+  change: (rs: Responder[], inc: Incident) => { responders: Responder[]; set?: Record<string, unknown> } | undefined,
+): Promise<Incident | undefined> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const inc = await getIncident(id, true);
+    if (!inc) return undefined;
+    const next = change(inc.responders ?? [], inc);
+    if (!next) return inc;
+    const v = inc.respondersV ?? 0;
+    const extra = Object.entries(next.set ?? {});
+    try {
+      await ddb.send(new UpdateCommand({
+        TableName: TABLE,
+        Key: { PK: `INC#${id}`, SK: "META" },
+        UpdateExpression: `SET responders = :r, respondersV = :n${extra.map((_, i) => `, #x${i} = :x${i}`).join("")}`,
+        ConditionExpression: "attribute_not_exists(respondersV) OR respondersV = :v",
+        ExpressionAttributeNames: extra.length ? Object.fromEntries(extra.map(([k], i) => [`#x${i}`, k])) : undefined,
+        ExpressionAttributeValues: { ":r": next.responders, ":n": v + 1, ":v": v, ...Object.fromEntries(extra.map(([, x], i) => [`:x${i}`, x])) },
+      }));
+      return { ...inc, ...next.set, responders: next.responders, respondersV: v + 1 } as Incident;
+    } catch (err) {
+      if ((err as { name?: string }).name !== "ConditionalCheckFailedException") throw err;
+      await new Promise((r) => setTimeout(r, 40 + Math.random() * 120 * (attempt + 1)));
+    }
+  }
+  throw new Error(`Responders of ${id} kept changing; gave up`);
 }
 
 export async function putIncident(i: Incident) {

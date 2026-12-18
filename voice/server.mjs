@@ -348,7 +348,13 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 let active = 0;
 const perIncident = new Map();
 
+const release = (incidentId) => {
+  const n = (perIncident.get(incidentId) ?? 1) - 1;
+  if (n > 0) perIncident.set(incidentId, n); else perIncident.delete(incidentId);
+};
+
 server.on("upgrade", async (req, socket, head) => {
+  let reserved = "";
   try {
     const url = new URL(req.url, "http://x");
     if (!url.pathname.startsWith("/voice")) throw new Error("path");
@@ -357,11 +363,14 @@ server.on("upgrade", async (req, socket, head) => {
     if (!ok) throw new Error("token");
     if (active >= 40) throw new Error("busy");
     if ((perIncident.get(incidentId) ?? 0) >= 2) throw new Error("busy"); // a stale tab plus a reconnect, at most
+    // Reserve the slot before awaiting anything, so two connections arriving together can't both pass.
+    perIncident.set(incidentId, (perIncident.get(incidentId) ?? 0) + 1);
+    reserved = incidentId;
     const inc = await getIncident(incidentId).catch(() => undefined);
     if (inc?.status === "closed" || inc?.closeRequestedAt) throw new Error("closed");
+    reserved = ""; // from here the socket's close handler releases it
     wss.handleUpgrade(req, socket, head, (ws) => {
       active++;
-      perIncident.set(incidentId, (perIncident.get(incidentId) ?? 0) + 1);
       const s = new SonicSession(ws, incidentId, url.searchParams.get("lang"), url.searchParams.get("resume") === "1");
       ws.on("message", (data, isBinary) => {
         if (isBinary) s.audio(Buffer.from(data));
@@ -374,13 +383,13 @@ server.on("upgrade", async (req, socket, head) => {
       });
       ws.on("close", () => {
         active--;
-        const n = (perIncident.get(incidentId) ?? 1) - 1;
-        if (n > 0) perIncident.set(incidentId, n); else perIncident.delete(incidentId);
+        release(incidentId);
         s.end();
       });
       s.start();
     });
   } catch (err) {
+    if (reserved) release(reserved);
     const code = { busy: "503 Busy", closed: "410 Gone" }[String(err.message)] ?? "401 Unauthorized";
     socket.write(`HTTP/1.1 ${code}\r\n\r\n`);
     socket.destroy();

@@ -1,6 +1,7 @@
 // Judge mode: no login, no phone needed. A real incident runs through the
 // real AWS pipeline; only the volunteers are simulated (and labelled so).
 import { useEffect, useState } from "react";
+import QRCode from "qrcode";
 import { api, type NewIncident, type IncidentView } from "../lib/api";
 import { unlockAudio } from "../lib/audio";
 import type { Lang } from "../lib/i18n";
@@ -80,8 +81,9 @@ export default function Judge() {
     <>
       <Nav />
       <main className="wrap">
-        <section className="hero" style={{ paddingBottom: 0 }}>
+        <section className="hero hero-grid" style={{ paddingBottom: 0 }}>
           <div className="aura a1" />
+          <div>
           <span className="pill amber">Judge mode · 90 seconds · no login</span>
           <h1 style={{ fontSize: "clamp(44px, 6.4vw, 84px)" }}>Watch a cardiac arrest <span className="serif">get answered.</span></h1>
           <p className="lead">This starts a <b>real incident on the live AWS pipeline</b>. Six simulated volunteers are placed around the spot. Everything else is real: walking-time ranking, offer waves, the live map, the Hindi voice coach, and the handover note.</p>
@@ -93,6 +95,8 @@ export default function Judge() {
               <button className={lang === "en" ? "on" : ""} onClick={() => setLang("en")}>English</button>
             </div>
           </div>
+          </div>
+          <JudgeSide />
         </section>
         <section className="section" style={{ paddingTop: 56 }}>
           <div className="grid g4">
@@ -113,5 +117,32 @@ export default function Judge() {
       </main>
       <Toast msg={toast} />
     </>
+  );
+}
+
+/** Right of the intro: where to run it, and exactly what is real. */
+function JudgeSide() {
+  const [qr, setQr] = useState("");
+  useEffect(() => {
+    QRCode.toDataURL(`${location.origin}/judge`, { margin: 0, width: 360, color: { dark: "#0b0b0f", light: "#ffffff" } }).then(setQr).catch(() => undefined);
+  }, []);
+  const real = ["Step Functions offer waves with task tokens", "Amazon Location walking times and routes", "Nova 2 Sonic voice coach (Hindi / English)", "IoT Core live map and CPR rate", "Cedar permissions on every location read", "Nova 2 Lite + Guardrails handover note"];
+  return (
+    <div className="col judge-side" style={{ gap: 14 }}>
+      <div className="card row hide-sm" style={{ gap: 18, alignItems: "center" }}>
+        {qr && <img src={qr} alt="QR code: open judge mode on your phone" style={{ width: 112, height: 112, borderRadius: 12, background: "#fff", padding: 8, flex: "none" }} />}
+        <div>
+          <div style={{ fontWeight: 750, fontSize: 18 }}>Best on a phone</div>
+          <div className="small muted" style={{ marginTop: 6, lineHeight: 1.55 }}>Scan to run it on your phone: the coach talks to you, and with the phone on a pillow the accelerometer counts your pushes. On a laptop, tap the circle or press Space on each push instead.</div>
+        </div>
+      </div>
+      <div className="card">
+        <div className="tiny muted">Real on this run</div>
+        <div className="col" style={{ gap: 8, marginTop: 10 }}>
+          {real.map((r) => <div key={r} className="row small" style={{ gap: 10 }}><span style={{ color: "var(--green)" }}><Check size={15} /></span>{r}</div>)}
+        </div>
+        <div className="small dim" style={{ marginTop: 12, lineHeight: 1.5 }}>Simulated, and labelled: the six volunteers and their walking (8× speed). 108 is never dialled in judge mode.</div>
+      </div>
+    </div>
   );
 }

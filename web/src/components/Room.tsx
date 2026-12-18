@@ -58,7 +58,7 @@ function describe(e: IncidentEvent): { text: string; tone: string } {
 export function Room({ incidentId, token, bots }: { incidentId: string; token?: string; bots?: Bot[] }) {
   const [view, setView] = useState<IncidentView>();
   const [pos, setPos] = useState<Record<string, { at: Point; etaS?: number }>>({});
-  const [trail, setTrail] = useState<Point[]>([]);
+  const [trails, setTrails] = useState<Record<string, Point[]>>({});
   const [cpr, setCpr] = useState<{ by: string; rate: number; simulated?: boolean; t: number }>();
   const [connected, setConnected] = useState(false);
   const [err, setErr] = useState("");
@@ -77,7 +77,7 @@ export function Room({ incidentId, token, bots }: { incidentId: string; token?: 
       pos: (p) => {
         const at = { lat: p.lat, lng: p.lng };
         setPos((m) => ({ ...m, [p.name]: { at, etaS: p.etaS } }));
-        setTrail((tr) => [...tr.slice(-400), at]);
+        setTrails((m) => ({ ...m, [p.name]: [...(m[p.name] ?? []).slice(-400), at] }));
       },
       cpr: (c) => setCpr({ ...c, t: Date.now() }),
     });
@@ -107,6 +107,9 @@ export function Room({ incidentId, token, bots }: { incidentId: string; token?: 
   }
   for (const [name, p] of Object.entries(pos)) markers.push({ id: name, at: p.at, kind: "vol", state: "going", label: `${name.replace(" (sim)", "")}${p.etaS ? ` · ${Math.ceil(p.etaS / 60)} min` : " · here"}` });
 
+  // Planned walking routes (Amazon Location) for everyone who said "I'm going".
+  const routes = useMemo(() => (view?.responders ?? []).filter((r) => r.route?.length).map((r) => r.route!.map(([lng, lat]) => ({ lat, lng }))), [view?.responders]);
+
   const t0 = view ? Date.parse(view.createdAt) : 0;
   const since = (iso?: string) => (iso && t0 ? Math.round((Date.parse(iso) - t0) / 1000) : undefined);
   const acc = events.find((e) => e.type === "accepted");
@@ -118,7 +121,7 @@ export function Room({ incidentId, token, bots }: { incidentId: string; token?: 
   return (
     <div className="room">
       <div className="mapbox">
-        {center ? <MapView center={center} markers={markers} trail={trail} fit zoom={15} /> : <div className="center muted" style={{ paddingTop: 80 }}>{err || "Loading…"}</div>}
+        {center ? <MapView center={center} markers={markers} trail={Object.values(trails)} route={routes} fit zoom={15} /> : <div className="center muted" style={{ paddingTop: 80 }}>{err || "Loading…"}</div>}
         <div className="overlay">
           <span className="pill red glass"><span className="livedot" /> {view?.status?.replace("_", " ") ?? "…"} · <span className="mono">{clock(elapsed)}</span></span>
           <span className={`pill glass ${connected ? "green" : ""}`}>{connected ? "● IoT Core live" : "○ connecting"}</span>

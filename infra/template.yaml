@@ -87,7 +87,7 @@ Resources:
       LifecycleConfiguration: { Rules: [{ Id: expire, Status: Enabled, ExpirationInDays: 30 }] }
       CorsConfiguration:
         CorsRules:
-          - { AllowedMethods: [PUT], AllowedOrigins: ["*"], AllowedHeaders: ["*"], MaxAge: 3000 }
+          - { AllowedMethods: [POST], AllowedOrigins: ["*"], AllowedHeaders: ["*"], MaxAge: 3000 }
 
   WebBucket:
     Type: AWS::S3::Bucket

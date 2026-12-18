@@ -3,13 +3,13 @@
 // Cognito JWT. Everything a bystander touches is anonymous on purpose: nobody
 // should have to sign up while someone is dying in front of them.
 import { GetCommand, PutCommand, QueryCommand, ScanCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client } from "@aws-sdk/client-s3";
 import { LocationClient, DescribeKeyCommand } from "@aws-sdk/client-location";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { SchedulerClient, CreateScheduleCommand, DeleteScheduleCommand } from "@aws-sdk/client-scheduler";
 import {
   ddb, TABLE, now, ttlDays, newId, getIncident, putIncident, patchIncident, addEvent, listEvents,
-  getVolunteer, putVolunteer, getOffer, setOfferStatus, latestOfferFor, listOffers, batchPut, queryPK, countHit,
+  getVolunteer, putVolunteer, getOffer, setOfferStatus, latestOfferFor, listOffers, batchPut, queryPK, countHit, updateResponders,
   type Incident, type Volunteer,
 } from "../lib/db.js";
 import { handler, json, body, caller, requireCaller, num, HttpError, logger, type Event, type Caller } from "../lib/http.js";
@@ -86,6 +86,7 @@ async function stats() {
     onDuty: r.Item?.onDuty ?? 0,
     practices: r.Item?.practices ?? 0,
     incidents: r.Item?.incidents ?? 0,
+    runs: r.Item?.runs ?? 0, // every incident run end to end on this stack: real, judge mode, drills and tests
     medianPracticeRate: rates.length ? rates[Math.floor(rates.length / 2)] : null,
     practiceInBandPct: p.length ? Math.round(p.filter((x) => x.medianRate >= 100 && x.medianRate <= 120).length * 100 / p.length) : null,
   };
@@ -143,7 +144,7 @@ async function newIncident(loc: Point, b: Record<string, unknown>, demo: boolean
     ttl: ttlDays(demo ? 3 : 30),
     ...extra,
   };
-  await putIncident(inc);
+  await Promise.all([putIncident(inc), bump("runs")]);
   await ddb.send(new PutCommand({
     TableName: TABLE,
     Item: { PK: "INCIDENTS", SK: `${inc.createdAt}#${incidentId}`, incidentId, place, demo, createdAt: inc.createdAt, ttl: inc.ttl },
@@ -274,8 +275,9 @@ async function incidentEvent(e: Event, p: Record<string, string>) {
   const inc = await mustGet(p.id);
   const c = caller(e);
   const isResponder = !!c && inc.responders.some((r) => r.volunteerId === c.sub);
-  // Only the bystander (token), a responder or an admin may end an incident, demo or not.
+  // Only the bystander (token), a responder or an admin may add facts, demo or not.
   if (!(await bystanderOk(e, inc.incidentId)) && !isResponder && !c?.isAdmin) throw new HttpError(403, "Not allowed");
+  if (inc.status === "closed") throw new HttpError(409, "This incident is closed");
   const b = body(e);
   const type = String(b.type ?? "");
   const by = isResponder ? c!.name : "bystander";
@@ -301,7 +303,8 @@ async function incidentEvent(e: Event, p: Record<string, string>) {
     case "cpr_switch":
     case "cpr_summary":
     case "note": {
-      const data = typeof b.data === "object" && b.data ? b.data : {};
+      const data = typeof b.data === "object" && b.data && !Array.isArray(b.data) ? b.data : {};
+      if (JSON.stringify(data).length > 2000) throw new HttpError(413, "Event data too large");
       await addEvent(inc.incidentId, type, { by, ...(data as object) });
       await publishEvent(inc.incidentId, type, { by, ...(data as object) });
       break;
@@ -325,14 +328,17 @@ async function closeIncident(e: Event, p: Record<string, string>) {
   if (inc.status === "closed") return { ok: true, already: true };
   const b = body(e);
   const outcome = ["handed_to_ambulance", "patient_recovered", "stopped"].includes(String(b.outcome)) ? String(b.outcome) : "handed_to_ambulance";
-  const st = (b.cprStats ?? {}) as Record<string, number>;
+  const st = (typeof b.cprStats === "object" && b.cprStats ? b.cprStats : {}) as Record<string, unknown>;
+  // Phones send these; clamp them so a bad value can't break the record or the note.
+  const n = (v: unknown, max: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(0, Math.round(v))) : 0);
   const cprStats = {
-    durationS: Math.round(st.durationS ?? 0),
-    compressions: Math.round(st.compressions ?? 0),
-    medianRate: Math.round(st.medianRate ?? 0),
-    inBandPct: Math.round(st.inBandPct ?? 0),
-    handsOffS: Math.round(st.handsOffS ?? 0),
-    switches: Math.round(st.switches ?? 0),
+    durationS: n(st.durationS, 4 * 3600),
+    compressions: n(st.compressions, 50_000),
+    medianRate: n(st.medianRate, 250),
+    inBandPct: n(st.inBandPct, 100),
+    handsOffS: n(st.handsOffS, 4 * 3600),
+    switches: n(st.switches, 500),
+    source: st.source === "tap" ? "tap" as const : "sensor" as const,
   };
   await patchIncident(inc.incidentId, { cprStats, outcome, closeRequestedAt: now() });
   await addEvent(inc.incidentId, "close_requested", { outcome, by: isResponder ? c!.name : "bystander" });
@@ -380,6 +386,7 @@ async function practice(e: Event) {
     durationS: num(b.durationS, "durationS", 0, 600),
     compressions: num(b.compressions, "compressions", 0, 2000),
     device: String(b.device ?? "").slice(0, 80),
+    source: b.source === "tap" ? "tap" : "sensor", // sensor-accuracy evidence uses sensor sessions only
     ttl: ttlDays(90),
   };
   await ddb.send(new PutCommand({ TableName: TABLE, Item: item }));
@@ -475,18 +482,22 @@ async function savePush(e: Event) {
   return { ok: true };
 }
 
+/** A presigned POST, not PUT: S3 itself enforces the type and a 10 MB cap. */
 async function certificateUrl(e: Event) {
   const c = requireCaller(e);
+  if ((await countHit(`cert#${c.sub}`, 3600)) > 10) throw new HttpError(429, "Too many uploads this hour. Please try again later.");
   await ensureMe(c);
   const b = body(e);
-  const type = b.contentType === "image/png" ? "png" : b.contentType === "application/pdf" ? "pdf" : "jpg";
-  const key = `certs/${c.sub}/${Date.now()}.${type}`;
-  const url = await getSignedUrl(
-    s3,
-    new PutObjectCommand({ Bucket: process.env.CERT_BUCKET!, Key: key, ContentType: String(b.contentType ?? "image/jpeg") }),
-    { expiresIn: 300 },
-  );
-  return { url, key };
+  const contentType = b.contentType === "image/png" ? "image/png" : b.contentType === "application/pdf" ? "application/pdf" : "image/jpeg";
+  const key = `certs/${c.sub}/${Date.now()}.${contentType === "image/png" ? "png" : contentType === "application/pdf" ? "pdf" : "jpg"}`;
+  const post = await createPresignedPost(s3, {
+    Bucket: process.env.CERT_BUCKET!,
+    Key: key,
+    Fields: { "Content-Type": contentType },
+    Conditions: [["content-length-range", 1, 10 * 1024 * 1024], ["eq", "$Content-Type", contentType]],
+    Expires: 300,
+  });
+  return { url: post.url, fields: post.fields, key, contentType };
 }
 
 async function myOffer(e: Event) {
@@ -544,14 +555,6 @@ async function routeFor(from: Point | undefined, to: Point): Promise<[number, nu
   }
 }
 
-async function saveRoute(incidentId: string, volunteerId: string, route?: [number, number][]) {
-  if (!route) return;
-  const fresh = await getIncident(incidentId);
-  if (!fresh) return;
-  const responders = fresh.responders.map((r) => (r.volunteerId === volunteerId ? { ...r, route } : r));
-  if (responders.some((r) => r.volunteerId === volunteerId)) await patchIncident(incidentId, { responders });
-}
-
 export async function acceptOffer(inc: Incident, taskToken: string, me: Pick<Volunteer, "volunteerId" | "name">, from?: Point) {
   const offer = await getOffer(inc.incidentId, me.volunteerId);
   const etaS = offer?.etaS ?? 0;
@@ -570,12 +573,13 @@ export async function acceptOffer(inc: Incident, taskToken: string, me: Pick<Vol
     }))
     .then(() => true)
     .catch((err) => { if (err?.name === "ConditionalCheckFailedException") return false; throw err; });
-  const won = claimed && (await taskSuccess(taskToken, { volunteerId: me.volunteerId, name: me.name, etaS }));
+  // The winner's route travels with the task result, so the state machine
+  // stores it with the responder in one write (no work after we return:
+  // Lambda freezes then). The claim above already decided who won.
+  const route = claimed ? await routeP : undefined;
+  const won = claimed && (await taskSuccess(taskToken, { volunteerId: me.volunteerId, name: me.name, etaS, ...(route ? { route } : {}) }));
   if (won) {
     await setOfferStatus(inc.incidentId, me.volunteerId, "accepted").catch(() => undefined);
-    const route = await routeP;
-    // The state machine writes the responder a moment later; attach the route once it has.
-    void (async () => { for (let i = 0; i < 10; i++) { const f = await getIncident(inc.incidentId); if (f?.responders.some((r) => r.volunteerId === me.volunteerId)) return saveRoute(inc.incidentId, me.volunteerId, route); await new Promise((r) => setTimeout(r, 400)); } })();
     return { ok: true, role: "primary", location: inc.location, place: inc.place, route };
   }
   // Someone else won this wave a moment ago. The state machine records the
@@ -587,9 +591,13 @@ export async function acceptOffer(inc: Incident, taskToken: string, me: Pick<Vol
   }
   if (fresh.status === "accepted" || fresh.status === "on_scene") {
     const route = await routeP;
-    if (!fresh.responders.some((r) => r.volunteerId === me.volunteerId)) {
-      const responders = [...fresh.responders, { volunteerId: me.volunteerId, name: me.name, acceptedAt: now(), etaS, role: "backup" as const, ...(route ? { route } : {}) }];
-      await patchIncident(inc.incidentId, { responders });
+    let added = false;
+    await updateResponders(inc.incidentId, (rs) => {
+      if (rs.some((r) => r.volunteerId === me.volunteerId)) return undefined;
+      added = true;
+      return { responders: [...rs, { volunteerId: me.volunteerId, name: me.name, acceptedAt: now(), etaS, role: "backup" as const, ...(route ? { route } : {}) }] };
+    });
+    if (added) {
       await addEvent(inc.incidentId, "backup_accepted", { name: me.name, etaS });
       await publishEvent(inc.incidentId, "backup_accepted", { name: me.name, etaS });
     }
@@ -610,10 +618,17 @@ export async function markArrived(inc: Incident, volunteerId: string) {
   if (!r) throw new HttpError(403, "You are not a responder on this incident");
   if (r.arrivedAt) return { ok: true };
   const at = now();
-  const fresh = (await getIncident(inc.incidentId)) ?? inc; // responders may have changed since the caller read it
-  const responders = fresh.responders.map((x) => (x.volunteerId === volunteerId ? { ...x, arrivedAt: at } : x));
   // Arrival is what matters, whether or not the state machine is still waiting for it.
-  await patchIncident(inc.incidentId, fresh.status === "closed" ? { responders } : { responders, status: "on_scene" });
+  let first = false; // the auto-arrival and the button can fire together: log it once
+  const fresh = (await updateResponders(inc.incidentId, (rs, cur) => {
+    first = rs.some((x) => x.volunteerId === volunteerId && !x.arrivedAt);
+    if (!first) return undefined;
+    return {
+      responders: rs.map((x) => (x.volunteerId === volunteerId ? { ...x, arrivedAt: at } : x)),
+      set: cur.status === "closed" ? {} : { status: "on_scene" },
+    };
+  })) ?? inc;
+  if (!first) return { ok: true };
   const secs = Math.round((Date.parse(at) - Date.parse(inc.createdAt)) / 1000);
   await addEvent(inc.incidentId, "arrived", { name: r.name, secondsFromSos: secs });
   await publishEvent(inc.incidentId, "arrived", { name: r.name, secondsFromSos: secs });

@@ -3,7 +3,7 @@
 // words the handover note, from facts the code already logged.
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import {
-  now, ttlDays, getIncident, patchIncident, addEvent, getVolunteer, volunteersInCells, volunteersById, putOffer, listOffers,
+  now, ttlDays, getIncident, patchIncident, addEvent, getVolunteer, volunteersInCells, volunteersById, updateResponders, type Responder, putOffer, listOffers,
   setOfferStatus, type Incident,
 } from "../lib/db.js";
 import { haversine, neighbourCells, rankCandidates, waves, type Candidate, type Ranked } from "../lib/geo.js";
@@ -21,7 +21,7 @@ interface Input {
   token?: string;
   wave?: { value: number };
   dispatch?: { waves: Ranked[][]; count: number; widened?: boolean };
-  accepted?: { volunteerId: string; name: string; etaS: number };
+  accepted?: { volunteerId: string; name: string; etaS: number; route?: [number, number][] };
 }
 
 export async function handle(input: Input) {
@@ -138,10 +138,13 @@ async function accepted(inc: Incident, input: Input) {
   const a = input.accepted!;
   // After a re-dispatch (first responder overdue) the earlier responder stays
   // on the list: they may still turn up first.
-  const kept = inc.responders.filter((r) => r.volunteerId !== a.volunteerId);
-  const responders = [...kept, { volunteerId: a.volunteerId, name: a.name, acceptedAt: now(), etaS: a.etaS, role: kept.length ? "backup" as const : "primary" as const }];
-  const status = responders.some((r) => r.arrivedAt) ? "on_scene" : "accepted";
-  await patchIncident(inc.incidentId, { status, responders });
+  let kept: Responder[] = [];
+  await updateResponders(inc.incidentId, (rs) => {
+    kept = rs.filter((r) => r.volunteerId !== a.volunteerId);
+    const mine = rs.find((r) => r.volunteerId === a.volunteerId);
+    const responders = [...kept, { ...mine, volunteerId: a.volunteerId, name: a.name, acceptedAt: mine?.acceptedAt ?? now(), etaS: a.etaS, role: kept.length ? "backup" as const : "primary" as const, ...(a.route ? { route: a.route } : {}) }];
+    return { responders, set: { status: responders.some((r) => r.arrivedAt) ? "on_scene" : "accepted" } };
+  });
   const others = (await listOffers(inc.incidentId)).filter((o) => o.status === "offered" && o.volunteerId !== a.volunteerId);
   await Promise.all(others.map(async (o) => {
     await setOfferStatus(inc.incidentId, o.volunteerId, "superseded", "offered").catch(() => undefined);
@@ -212,9 +215,10 @@ export function handoverFacts(inc: Incident) {
     // compressions. Say "not measured" so the note never claims there was no CPR.
     "CPR given": inc.firstCompressionAt ? "yes, compressions were started" : "not recorded",
     "CPR duration (s)": s?.durationS || "not recorded",
-    "Compressions counted by phone sensor": measured ? s!.compressions : "not measured (no motion sensor reading)",
+    // Taps (no sensor) are counted the same way, and the note says so.
+    [s?.source === "tap" ? "Compressions counted from screen taps" : "Compressions counted by phone sensor"]: measured ? s!.compressions : "not measured (no motion sensor reading)",
     "Median rate (/min)": measured ? s!.medianRate : "not measured",
-    "Time in 100–120/min band (%)": measured ? s!.inBandPct : "not measured",
+    "Time at the recommended rate (%)": measured ? s!.inBandPct : "not measured", // no numbers in labels: the model copies them
     "Hands-off time (s)": measured ? s!.handsOffS : "not measured",
     "Rescuer switches": s?.switches ?? "not recorded",
     "Place": inc.place ?? "—",

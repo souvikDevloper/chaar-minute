@@ -74,3 +74,21 @@ describe("CompressionDetector", () => {
     expect(cue(140)).toBe("slower");
   });
 });
+
+describe("tap mode (no motion sensor)", () => {
+  it("measures the rate from taps and notices a pause", () => {
+    const d = new CompressionDetector();
+    for (let i = 0; i < 20; i++) d.tap(1000 + i * 545); // 110/min
+    expect(d.rate).toBeGreaterThanOrEqual(108);
+    expect(d.rate).toBeLessThanOrEqual(112);
+    expect(d.stats().compressions).toBe(20);
+    expect(d.stats().inBandPct).toBeGreaterThan(90);
+    d.tick(1000 + 19 * 545 + 3000);
+    expect(d.rate).toBe(0);
+  });
+  it("ignores double taps faster than 200/min", () => {
+    const d = new CompressionDetector();
+    d.tap(1000); d.tap(1100); d.tap(1545);
+    expect(d.stats().compressions).toBe(2);
+  });
+});

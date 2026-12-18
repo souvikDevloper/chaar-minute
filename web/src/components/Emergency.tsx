@@ -243,7 +243,7 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
           <button className="btn ghost sm" style={{ alignSelf: "center" }} onClick={() => setStep("cpr")} lang={lang}>{lang === "hi" ? "सीधे दबाना शुरू करें →" : "Skip to compressions →"}</button>
         )}
 
-        <div className="minimap"><MapView center={center} markers={markers} trail={r ? trails[r.name] : undefined} route={route} fit zoom={15.5} interactive={false} /></div>
+        <div className="minimap"><MapView center={center} markers={markers} trail={Object.values(trails)} route={route} fit zoom={15.5} interactive={false} /></div>
 
         {step === "done" && (
           <div className="col">
@@ -287,6 +287,7 @@ export function Emergency({ inc, lang, setLang, onToast }: { inc: NewIncident; l
 
       {step === "cpr" && (
         <Rhythm
+          tapHint={demo}
           lang={lang}
           helper={r ? { name: helperName!, etaS: eta, arrived: !!r.arrivedAt } : undefined}
           caption={coachLine}

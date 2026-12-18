@@ -79,6 +79,8 @@ flowchart LR
   - The first to accept becomes primary and gets an Amazon Location walking route. The second joins as backup.
   - Once someone arrives, no more alerts go out. The handover has the arrival time and no volunteer names. After close, the location is gone even for the responder.
   - In the same run, a drill reached only the drilling volunteer, even with another volunteer on duty 170 m away.
+  - Races are tested on purpose: a backup joins in the same instant the primary arrives, and the primary taps "arrived" twice. Every responder change uses a versioned conditional write that retries, so none is lost ([`responders.test.ts`](backend/test/responders.test.ts) runs ten writers at once against the same rule).
+  - Certificate uploads are a presigned POST that S3 itself caps at 10 MB and one image type. An 11 MB file and a wrong type are both refused in the test.
 - **Scale test** ([`scripts/scale.mjs`](scripts/scale.mjs)): 1,000 on-duty volunteers in the index around central Kolkata, then 100 judge-mode emergencies started within 10 seconds, each through the full pipeline. The first run found a real bug: 9 of 100 incidents could not see their own simulated volunteers because the geohash index (a DynamoDB GSI) is eventually consistent and lagged under load. Those are now read by key with a strongly consistent read, and the rerun completed 100 of 100.
 - **Measured so far:**
 
@@ -87,14 +89,17 @@ flowchart LR
 | Voice coach, first audio after connecting (Fargate in Mumbai → Sonic in Tokyo) | **1.6 s** |
 | Ranking six volunteers by walking route | **207–352 ms** |
 | Full judge-mode incident, SOS to handover (e2e, 17 Dec) | **82 s** |
-| E5 scale test: 100 emergencies in 10 s, 1,000 volunteers in the index (17 Dec) | **100/100 completed** end to end |
-| · create incident (API) | p50 **247 ms**, p95 1.2 s |
-| · ranking by walking time, under that load | p50 **573 ms**, p95 1.1 s |
-| · SOS → volunteer accepts / arrives (judge mode includes a planned 20 s timeout) | p50 **28 s** / **74 s**, p95 28 s / 75 s |
+| E5 scale test: 100 emergencies in 10 s, 1,000 volunteers in the index (17 and 18 Dec) | **100/100 completed** end to end, both runs |
+| · create incident (API) | p50 **239 ms**, p95 373 ms |
+| · ranking by walking time, under that load | p50 **609 ms**, p95 1.3 s |
+| · SOS → volunteer accepts / arrives (judge mode includes a planned 20 s timeout) | p50 **28 s** / **75 s**, p95 29 s / 75 s |
+| · every responder's walking route stored (100 primaries + 83 backups) | **183/183** |
 | · ambulance here → handover note | p50 **4 s** |
 | · handover safety net: Nova added "100–120/min", which was not in the facts, so the note was rebuilt from facts | **1 of 100**, caught |
 | Real SOS with nobody on duty: "no volunteers" reported, nobody alerted | **2.7 s** |
-| Real SOS to two signed-in volunteers alerted (no push, app open) | **1.2 s**, 27/27 checks pass |
+| Real SOS to two signed-in volunteers alerted (no push, app open) | **1.3 s**, 31/31 checks pass |
+| Backup accepting at the same instant the primary arrives (double-tapped) | **both kept**, arrival logged once |
+| 3 voice sessions opened at once on one emergency | **2 served** (first audio 1.5 s), 1 refused |
 | Prank protection: 4th SOS from one connection in 10 minutes | **refused (429)** |
 | Coach announces "help is on the way" and "help has arrived" without being asked | **verified through CloudFront** |
 | E1 roadside drill (real people, real streets) | _Sat 19 Dec_ |
@@ -124,6 +129,7 @@ _Link at submission._ It shows the roadside drill, judge mode, the AWS console (
 - **Built for panic.** The SOS screen is one button, with no login and no form. After that there is one action per screen in huge Hindi text with an English subtitle, and **Call 108** always one tap away.
 - **The coach speaks first.** A frozen bystander hears instructions before they have to think of a question. They can interrupt it (barge-in), and it answers "when will help come?" from live data.
 - **The beat:** 110/min (the middle of the 100–120 band) as a sound, a vibration and a pulsing circle. With the phone under the hands, the accelerometer shows the live rate and says "faster" or "slower".
+- **On a laptop too:** with no motion sensor, practice and judge mode count taps on the circle (or the space bar) with the same detector, so anyone at a desk can feel the band. Tap-counted sessions are stored apart from sensor ones, and a handover says "counted from screen taps". A real emergency never asks for taps: hands stay on the chest.
 - **Works without data or location:** if the SOS can't reach the server, or the phone can't get a location, the screen says why and goes straight into offline coaching: Call 108, the recorded Hindi/English steps (cached by the service worker) and the compression beat, with a "try again" button. The GPS warms up as soon as the SOS screen opens, so the tap rarely waits for a cold fix.
 - **Built for the 108 call:** the address (Amazon Location reverse geocode) and coordinates are on screen to read out, and one tap shares a map link with family on WhatsApp.
 - **iPhone audio:** all sound runs through one Web Audio context unlocked inside the first tap, so the coach and the beat aren't silenced by iOS autoplay rules.

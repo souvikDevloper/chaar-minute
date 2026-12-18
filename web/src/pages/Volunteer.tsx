@@ -193,9 +193,13 @@ function Dashboard({ toast }: { toast: (s: string) => void }) {
   async function uploadCert(f: File) {
     setBusy("cert");
     try {
-      const r = await api<{ url: string }>("/me/certificate", { body: { contentType: f.type || "image/jpeg" } });
-      const put = await fetch(r.url, { method: "PUT", body: f, headers: { "content-type": f.type || "image/jpeg" } });
-      if (!put.ok) throw new Error("Upload failed");
+      if (f.size > 10 * 1024 * 1024) throw new Error("That file is over 10 MB. A phone photo of the certificate is enough.");
+      const r = await api<{ url: string; fields: Record<string, string> }>("/me/certificate", { body: { contentType: f.type || "image/jpeg" } });
+      const form = new FormData();
+      Object.entries(r.fields).forEach(([k, v]) => form.append(k, v));
+      form.append("file", f); // must come last
+      const up = await fetch(r.url, { method: "POST", body: form });
+      if (!up.ok) throw new Error("Upload failed. Try a JPG or PNG photo under 10 MB.");
       toast("Reading your certificate with Textract…");
       for (let i = 0; i < 10; i++) {
         await new Promise((res) => setTimeout(res, 2500));
