@@ -217,9 +217,9 @@ async function bystanderOk(e: Event, id: string) {
   return verifyToken(s.tokenSecret, e.headers["x-incident-token"], id)?.role === "bystander";
 }
 
-async function mustGet(id: string) {
+async function mustGet(id: string, consistent = false) {
   if (!/^[a-z0-9]{6,20}$/.test(id)) throw new HttpError(400, "Bad incident id");
-  const inc = await getIncident(id);
+  const inc = await getIncident(id, consistent);
   if (!inc) throw new HttpError(404, "No such incident");
   return inc;
 }
@@ -608,7 +608,8 @@ export async function acceptOffer(inc: Incident, taskToken: string, me: Pick<Vol
 
 async function arrived(e: Event, p: Record<string, string>) {
   const c = requireCaller(e);
-  const inc = await mustGet(p.id);
+  // Strongly consistent: an "I'm here" right after accepting must see that accept.
+  const inc = await mustGet(p.id, true);
   return markArrived(inc, c.sub);
 }
 

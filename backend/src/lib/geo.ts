@@ -37,12 +37,17 @@ export function geohash(p: Point, precision = 5): string {
   return hash;
 }
 
-/** The cell of a point plus its 8 neighbours, found by sampling around the
- *  cell. Precision 5 cells are about 4.9 km x 4.9 km, so this covers every
- *  volunteer within at least 2 km, the farthest we ever ask anyone to walk. */
+/** The cell of a point plus its 8 neighbours. Geohash cells have the same
+ *  size in degrees everywhere (precision 5: 0.0439° x 0.0439°), so stepping
+ *  exactly one cell in each direction always lands in the adjacent cell, at
+ *  any latitude and wherever the point sits inside its cell. That covers at
+ *  least one full cell (about 4.9 km north-south, 4.9 km x cos(lat) east-west,
+ *  so 4.4 km in Kolkata and 4 km in Srinagar) around the patient: more than
+ *  the 2 km walk we normally ask, and the 4 km widened search anywhere in India. */
 export function neighbourCells(p: Point, precision = 5): string[] {
-  const latStep = 0.044; // a little more than one precision-5 cell height
-  const lngStep = 0.044 / Math.max(0.2, Math.cos((p.lat * Math.PI) / 180));
+  const bits = precision * 5;
+  const lngStep = 360 / 2 ** Math.ceil(bits / 2);
+  const latStep = 180 / 2 ** Math.floor(bits / 2);
   const cells = new Set<string>();
   for (const dy of [-1, 0, 1]) {
     for (const dx of [-1, 0, 1]) {

@@ -8,14 +8,17 @@
 //      handover. After close, the location is gone even for Priya.
 //   B. Drill. Priya starts a test alert; it reaches her and nobody else,
 //      even though Arjun is on duty right next to it.
-// The spot is in Bhuj, far from any real volunteer. 108 is never dialled
+// The spot is in Bhuj, far from any real volunteer, unless PATIENT="lat,lng"
+// (and PLACE="label") moves it, to prove nothing depends on one city. 108 is never dialled
 // (the server cannot dial). Both go off duty at the end.
 // Usage: node scripts/volunteer-flow.mjs [baseUrl]
 import { readFileSync } from "node:fs";
 
 const BASE = process.argv[2] ?? "https://d25i0i5c2snk7t.cloudfront.net";
 const env = Object.fromEntries(readFileSync(new URL("../.env.test-volunteers", import.meta.url), "utf8").split(/\r?\n/).filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
-const PATIENT = { lat: 23.2599, lng: 69.6693 };
+const [plat, plng] = (process.env.PATIENT ?? "23.2599,69.6693").split(",").map(Number);
+const PATIENT = { lat: plat, lng: plng };
+const PLACE = process.env.PLACE ?? "Bhuj";
 const off = (p, north, east) => ({ lat: p.lat + north / 111320, lng: p.lng + east / (111320 * Math.cos((p.lat * Math.PI) / 180)) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t0 = Date.now();
@@ -55,7 +58,7 @@ check(true, "both test volunteers signed in with Cognito");
 
 try {
   for (const v of [priya, arjun]) {
-    const r = await call("/me", { method: "PUT", jwt: v.jwt, body: { name: v.name, base: v.base, baseLabel: "Test base, Bhuj", onDuty: true } });
+    const r = await call("/me", { method: "PUT", jwt: v.jwt, body: { name: v.name, base: v.base, baseLabel: `Test base, ${PLACE}`, onDuty: true } });
     const hrs = r.data.dutyUntil ? (Date.parse(r.data.dutyUntil) - Date.now()) / 3600_000 : 0;
     check(r.status === 200 && r.data.onDuty && hrs > 11.9 && hrs <= 12, `${v.name} on duty for ${hrs.toFixed(1)} h, alerts off`);
   }
@@ -140,14 +143,14 @@ try {
   const dAcc = await call(`/incidents/${d}/respond`, { jwt: priya.jwt, body: { decision: "accept", ...priya.base } });
   check(dAcc.data.role === "primary" && (dAcc.data.route?.length ?? 0) > 1, `Priya accepts the drill: ${dAcc.data.role}, route ${dAcc.data.route?.length ?? 0} points`);
   const dArr = await call(`/incidents/${d}/arrived`, { jwt: priya.jwt, body: {} });
-  check(dArr.status === 200, "Priya arrives at the drill");
+  check(dArr.status === 200, `Priya arrives at the drill (${dArr.status} ${dArr.data.error ?? ""})`);
   const dClose = await call(`/incidents/${d}/close`, { jwt: priya.jwt, body: { outcome: "handed_to_ambulance", cprStats: { durationS: 40, compressions: 0 } } });
   check(dClose.status === 200, "Priya ends the drill from her phone");
   const arjunOffers = (await call("/me/offer", { jwt: arjun.jwt })).data.offer;
   const dView = await waitFor(async () => { const v = (await call(`/incidents/${d}`, { token: drill.data.token })).data; return v.status === "closed" && v; }, 30_000);
   const offeredNames = (dView?.events ?? []).filter((e) => e.type === "offered").flatMap((e) => e.to.map((x) => x.name));
   check(!arjunOffers && !offeredNames.some((n) => /Arjun/.test(n)), `Arjun, on duty 170 m away, was never alerted (offered: ${offeredNames.join(", ")})`);
-  check(dView?.status === "closed", "drill closed");
+  check(dView?.status === "closed", `drill closed (${dView?.status ?? "still " + ((await call(`/incidents/${d}`, { token: drill.data.token })).data.status)})`);
 
   const stranger = await call(`/incidents/${d}/close`, { body: { outcome: "stopped" } });
   check(stranger.status === 403 || stranger.data.already === true, `closing someone's incident without a token is refused (${stranger.status})`);
