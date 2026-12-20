@@ -12,7 +12,7 @@ One tap finds the CPR-trained neighbour who can *walk* to a cardiac arrest first
 |:--:|:--:|:--:|:--:|
 | real SOS → nearest volunteer alerted (Panskura, 20 Dec) | real SOS → trained neighbour at the patient, on foot | to the coach's first Hindi words | emergencies at once, 1,000 volunteers, none lost |
 
-**Live:** https://d25i0i5c2snk7t.cloudfront.net  ·  **Judge mode (no login):** https://d25i0i5c2snk7t.cloudfront.net/judge  ·  **Demo video:** _link added at submission_
+**Live:** https://d25i0i5c2snk7t.cloudfront.net  ·  **Judge mode (no login):** https://d25i0i5c2snk7t.cloudfront.net/judge  ·  **Demo video:** https://youtu.be/_7CSD_OgUhQ
 
 > ### Judge it in 90 seconds
 > 1. Open **/judge** and press **Start the emergency**. It is a real incident on the live AWS stack. Only the six volunteers are simulated, and they are labelled as such.
@@ -134,7 +134,7 @@ flowchart LR
 - Rate limits per connection: SOS 3 per 10 min, demo 8 per 10 min (and 600 per hour in total), practice 20 per 10 min. The connection is identified by CloudFront's viewer address, which a client cannot spoof.
 ## Demo video
 
-_Link added at submission._ 2:57, voiced by the team. A real SOS in a village in Panskura, shown on both phones: the bystander presses one button, the live Hindi coach starts, the nearest trained neighbour's phone rings 0.5 s later, he walks there, arrives 1 min 43 s after the SOS and takes over compressions on the beat. Then judge mode with the AWS service behind each step, the 12 first-time users and the measured numbers.
+**[Watch on YouTube](https://youtu.be/_7CSD_OgUhQ)** (2:57), voiced by the team. A real SOS in a village in Panskura, shown on both phones: the bystander presses one button, the live Hindi coach starts, the nearest trained neighbour's phone rings 0.5 s later, he walks there, arrives 1 min 43 s after the SOS and takes over compressions on the beat. Then judge mode with the AWS service behind each step, the 12 first-time users and the measured numbers.
 
 - 0:00 Idea and impact: winter, and the four minutes
 - 0:24 The demo: one button, a live Hindi coach (Nova 2 Sonic)
