@@ -8,9 +8,9 @@
 
 One tap finds the CPR-trained neighbour who can *walk* to a cardiac arrest first, ranked by real walking time. A live Hindi voice coach keeps the bystander's hands moving until that neighbour arrives.
 
-| **1.3 s** | **1.6 s** | **100 / 100** |
-|:--:|:--:|:--:|
-| SOS → real volunteer alerted | to the coach's first Hindi words | emergencies at once, 1,000 volunteers, none lost |
+| **0.5 s** | **1 min 43 s** | **1.6 s** | **100 / 100** |
+|:--:|:--:|:--:|:--:|
+| real SOS → nearest volunteer alerted (Panskura, 20 Dec) | real SOS → trained neighbour at the patient, on foot | to the coach's first Hindi words | emergencies at once, 1,000 volunteers, none lost |
 
 **Live:** https://d25i0i5c2snk7t.cloudfront.net  ·  **Judge mode (no login):** https://d25i0i5c2snk7t.cloudfront.net/judge  ·  **Demo video:** _link added at submission_
 
@@ -112,9 +112,11 @@ flowchart LR
 | 3 voice sessions opened at once on one emergency | **2 served** (first audio 1.5 s), 1 refused |
 | Prank protection: 4th SOS from one connection in 10 minutes | **refused (429)** |
 | Coach announces "help is on the way" and "help has arrived" without being asked | **verified through CloudFront** |
-| E1 roadside drill (real people, real streets) | _Sat 19 Dec_ |
-| E2 sensor rate accuracy against a metronome | _pending_ |
-| E3 first-time-user test (5 people, one aged 55+, SUS) | _pending_ |
+| E1 real runs in a village (Kala Gachia, Panskura, West Bengal, 18–20 Dec): real SOS presses on the live stack, a real volunteer on foot | **27** SOS presses, **6** answered on foot |
+| · real SOS → alert sent, ranked by walking time (20 Dec, incidents `93b715ca66e4` and `e794386a46ac`) | **0.45 s** and **0.50 s** (ranking 174 ms and 235 ms) |
+| · real SOS → volunteer accepts → volunteer at the patient (`93b715ca66e4`, 14:33 IST) | **8 s** → **103 s** (1 min 43 s) |
+| E3 first-time users: 12 people from the village, all over 50, none from the team, with a 74-year-old neighbour as the patient (pillow for compressions) | **12 of 12** used it; no formal SUS score was taken |
+| E2 sensor rate accuracy against a metronome | not run before the deadline; the detector is unit-tested on synthetic motion at 80–140/min |
 
 **Safety rules in the code:**
 - Coaching follows IRC compression-only life support.
@@ -168,8 +170,9 @@ TABLE=... LOAD_KEY=... node scripts/scale.mjs 100 1000   # scale test (key deriv
 
 ## AI tools used
 
-- **Claude Code** (Anthropic) helped write and debug the code, infrastructure and tests.
+- **Claude Code** (Anthropic) helped write and debug the code, infrastructure and tests, and wrote the scripts that edit the demo video (ffmpeg).
 - **In the product:** Amazon Nova 2 Sonic (voice coach), Amazon Nova 2 Lite (handover note), Amazon Polly (offline clips) and Amazon Textract (certificates).
+- **For the demo video:** Amazon Transcribe timed the cuts and on-screen text to the voice-over. The voice-over is the team's own voice; nothing in the video is AI-voiced except the app's own Nova 2 Sonic coach.
 
 ## Credits and licences
 
@@ -178,6 +181,7 @@ TABLE=... LOAD_KEY=... node scripts/scale.mjs 100 1000   # scale test (key deriv
 - Maps: Amazon Location Service. Attribution is shown on every map.
 - Libraries: React, React Router, MapLibre GL JS (BSD-3), MQTT.js, qrcode, ws and the AWS SDK for JavaScript.
 - Emoji are system glyphs.
+- Demo video music: synthesised in code for this video (no samples, no licence needed). Footage: filmed by the team in Panskura.
 - Coaching content: Indian Resuscitation Council, *Compression-Only Life Support* guideline (2017, [PMC5702999](https://pmc.ncbi.nlm.nih.gov/articles/PMC5702999/)). Chaar Minute is not a medical device and does not replace 108.
 
 Code: [MIT](LICENSE).
