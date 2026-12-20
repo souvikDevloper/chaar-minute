@@ -134,7 +134,18 @@ flowchart LR
 - Rate limits per connection: SOS 3 per 10 min, demo 8 per 10 min (and 600 per hour in total), practice 20 per 10 min. The connection is identified by CloudFront's viewer address, which a client cannot spoof.
 ## Demo video
 
-_Link at submission._ It shows the roadside drill, judge mode, the AWS console (the Step Functions graph and an X-Ray trace) and every number in the table above.
+_Link added at submission._ 2:57, voiced by the team. A real SOS in a village in Panskura, shown on both phones: the bystander presses one button, the live Hindi coach starts, the nearest trained neighbour's phone rings 0.5 s later, he walks there, arrives 1 min 43 s after the SOS and takes over compressions on the beat. Then judge mode with the AWS service behind each step, the 12 first-time users and the measured numbers.
+
+- 0:00 Idea and impact: winter, and the four minutes
+- 0:24 The demo: one button, a live Hindi coach (Nova 2 Sonic)
+- 0:52 The nearest trained neighbour's phone rings in 0.5 s
+- 1:05 There in 1 min 43 s, and he takes over on the beat
+- 1:17 Built on AWS: Amazon Location, Step Functions, Nova 2 Sonic, IoT Core, Verified Permissions, Nova 2 Lite
+- 1:59 Design and usability: 12 villagers, all over 50, none from the team
+- 2:09 Execution: 100 emergencies at once; three screens, Hindi first; try it
+- 2:35 Where next, and why it doesn't replace 108
+
+Close-ups of app screens in the video are recordings of the live site.
 
 ## Design and usability
 
