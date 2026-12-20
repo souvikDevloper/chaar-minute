@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, config, type Point, type IncidentView } from "../lib/api";
-import { unlockAudio } from "../lib/audio";
+import { unlockAudio, ring } from "../lib/audio";
 import { holdWakeLock } from "../lib/wakelock";
 import type { Lang } from "../lib/i18n";
 import { signIn, signUp, signOut, onAuth, signedInEmail } from "../lib/auth";
@@ -140,6 +140,12 @@ function Dashboard({ toast }: { toast: (s: string) => void }) {
   // tells the server this phone can be reached right now). Opened from a push?
   // Check at once rather than after the first interval.
   const polling = !mission && (!!me?.onDuty || drillUntil > Date.now());
+  // Any tap on this page lets a later alert ring (browsers only allow sound after a tap).
+  useEffect(() => {
+    const unlock = () => unlockAudio();
+    document.addEventListener("pointerdown", unlock, { once: true });
+    return () => document.removeEventListener("pointerdown", unlock);
+  }, []);
   useEffect(() => {
     if (!polling) return;
     const check = () => api<{ offer: Offer | null }>("/me/offer").then((r) => setOffer(r.offer ?? undefined)).catch(() => undefined);
@@ -304,9 +310,12 @@ function Dashboard({ toast }: { toast: (s: string) => void }) {
 function OfferSheet({ o, respond }: { o: Offer; respond: (d: "accept" | "decline") => void }) {
   const [left, setLeft] = useState(o.expiresInS);
   useEffect(() => {
-    if ("vibrate" in navigator) navigator.vibrate([300, 120, 300, 120, 600]);
+    // Ring and buzz until answered: with alerts off, the open page is the only way to reach them.
+    const alert = () => { ring(); if ("vibrate" in navigator) navigator.vibrate([300, 120, 300, 120, 600]); };
+    alert();
+    const buzz = window.setInterval(alert, 2000);
     const iv = window.setInterval(() => setLeft((l) => Math.max(0, l - 1)), 1000);
-    return () => clearInterval(iv);
+    return () => { clearInterval(iv); clearInterval(buzz); if ("vibrate" in navigator) navigator.vibrate(0); };
   }, []);
   return (
     <div className="sheet">

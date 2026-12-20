@@ -22,6 +22,28 @@ export function unlockAudio() {
   s.start(0);
 }
 
+/** A phone-style ring (two short tones), for an alert that arrives while the
+ *  page is open. Silent if the page was never tapped (the browser forbids it);
+ *  the vibration still runs. */
+export function ring() {
+  const c = audioCtx();
+  if (c.state !== "running") return;
+  const t0 = c.currentTime;
+  for (const [i, f] of [880, 1175, 880, 1175].entries()) {
+    const o = c.createOscillator();
+    const g = c.createGain();
+    o.type = "sine";
+    o.frequency.value = f;
+    const t = t0 + i * 0.18;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.35, t + 0.02);
+    g.gain.linearRampToValueAtTime(0, t + 0.16);
+    o.connect(g).connect(c.destination);
+    o.start(t);
+    o.stop(t + 0.17);
+  }
+}
+
 /** resume(), but never hang: on iOS it stays pending forever outside a tap. */
 export async function ensureRunning(timeoutMs = 1500) {
   const c = audioCtx();
